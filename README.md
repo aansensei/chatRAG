@@ -11,7 +11,10 @@ Developed during internship at **SADEC Technology JSC**.
 ## What it does
 
 - Upload PDF, Word, Excel, CSV, images (with OCR) into named folders
-- Ask in Vietnamese, English, or Japanese
+- Ask in Vietnamese, English, Japanese, or Chinese, and get the answer in the same language
+- Attach a picture and ask about it. It is read for that question only and never added to the knowledge base
+- Accounts: change or reset a password, import users from a CSV file, see and end signed in devices
+- Works on a phone screen
 - Get answers cited back to the source document with inline `[N]` clickable citations
 - Every answer is checked line by line against the excerpts: a wrong `[N]` is corrected, unused documents are dropped, and the badge shows how much of the answer is really in the sources
 - Letter case never matters: questions, file names, folders, departments and emails
@@ -33,6 +36,10 @@ The documents and people below are samples of a fictional company.
 | A table read from an Excel file | A Vietnamese question answered from an English document |
 | ![The source panel next to an answer](docs/images/source-panel.png) | ![Managing users, departments and roles](docs/images/users.png) |
 | The excerpt behind a citation | Users, departments and roles |
+| ![A question about an attached picture of a room booking](docs/images/image-question.png) | ![A CSV file checked row by row before accounts are created](docs/images/import-users.png) |
+| A question about an attached picture | User import, checked before anything is created |
+| ![Devices signed in to one account](docs/images/signed-in-devices.png) | <img src="docs/images/phone.png" alt="chatRAG on a phone screen" width="260"> |
+| Signed in devices | On a phone |
 
 ---
 
@@ -185,6 +192,9 @@ pnpm run build:deploy
 A subfolder belongs to the closest department on its path, so `HR/Contracts` is an HR folder. The rules live in
 `backend/app/shared/security/permissions.py` and apply to answers, the knowledge graph, file viewing, uploads and
 approvals. Changing a password ends the other sessions, and eight wrong passwords within 15 minutes pause the login.
+The UI can change a password, reset a password with an admin code, import users from CSV, and list or end signed in devices.
+After a password change, `PATCH /auth/me` returns a new `access_token` that the client saves in `chatrag_auth_token`.
+Chat can also take a PNG, JPEG or WebP attached in the composer. That image is for the question and is not added to the knowledge base.
 
 ---
 
@@ -204,7 +214,7 @@ approvals. Changing a password ends the other sessions, and eight wrong password
 | Tabular-aware retrieval | Chunks with `  \|  ` skip LLM filter and use directive prompt |
 | LLM relevance filter | Groq or Ollama judges chunk relevance before generating |
 | Query rewriting | Follow-up questions rewritten as standalone before embedding |
-| Question translation | Vietnamese and Japanese questions also search in English (not in the fast mode) |
+| Question translation | Vietnamese, Japanese and Chinese questions also search in English (not in the fast mode) |
 | Source check | Figures, names and words of each line are compared with the excerpts |
 
 ---
@@ -239,9 +249,9 @@ approvals. Changing a password ends the other sessions, and eight wrong password
 | Admin-action audit trail (who edited/deleted which user account) | ✅ done |
 | Upload size cap (413 before oversized files hit disk) | ✅ done |
 | Security response headers (nosniff, deny-framing, referrer-policy) | ✅ done |
-| Image / vision input | planned |
+| Image / vision input | ✅ done |
 | Multi-tenant (multiple separate companies on one deployment) | planned |
-| Self-service password reset, bulk user import, session/device visibility | planned |
+| Self-service password reset, bulk user import, session/device visibility | ✅ done |
 
 ---
 
