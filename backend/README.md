@@ -92,8 +92,10 @@ backend/
       queue/redis/
         publisher.py                 publish, set_job_status, get_job_status, iter_jobs
       storage/local/
-        auth_store.py                SQLite users.db — create/update/delete user, password hashing
-        local_storage.py             SQLite chat_sessions.db — chat history persistence
+        auth_store.py                SQLite users.db: create/update/delete user, password hashing
+        session_store.py             SQLite users.db: login sessions checked on each request
+        password_reset_store.py      SQLite users.db: hashed one time reset codes
+        local_storage.py             SQLite chat_sessions.db: chat history persistence
     presentation/
       middleware/
         rate_limit.py                per-IP sliding-window rate limit on /chat /ingest /memory /auth
@@ -101,7 +103,7 @@ backend/
         chat/__init__.py             POST /chat, GET /chat/suggestions
         ingest/__init__.py           POST /ingest/upload, GET /ingest/documents,
                                      GET /ingest/documents/{id}/file (inline PDF, etc.)
-        auth/__init__.py             POST /auth/login, GET/PATCH /auth/me, admin user management
+        auth/__init__.py             POST /auth/login, GET/PATCH /auth/me, sessions, reset, CSV import, admin user management
         memory/__init__.py           GET/POST/DELETE /memory — saved-notes-style persistent memory
         metrics/__init__.py          GET /metrics/summary, GET /metrics/audit (admin only)
     shared/
@@ -168,9 +170,15 @@ removal if they stay unused — see project notes.)
 | GET | `/ingest/collections` | List folders with doc counts |
 | PATCH | `/ingest/collections/{name}` | Rename folder |
 | DELETE | `/ingest/collections/{name}` | Delete folder + all its docs |
-| POST | `/auth/login` | Email + password -> JWT |
-| GET / PATCH | `/auth/me` | Current user profile / self-service email+password update |
+| POST | `/auth/login` | Email + password -> JWT with session id |
+| GET / PATCH | `/auth/me` | Current user profile / self-service email+password update. A new password returns a new `access_token`. |
+| POST | `/auth/reset-password` | Email, one time code, new password. Ends all sessions. |
+| GET / DELETE | `/auth/sessions` | List signed in devices / end one session |
+| POST | `/auth/sessions/end-others` \| `/auth/sessions/end-all` | End other sessions, or every session |
 | GET / POST | `/auth/users` | Admin: list / create users |
+| GET | `/auth/users/export` | Admin: formula safe CSV of users |
+| POST | `/auth/users/import/preview` \| `/confirm` | Admin: CSV preview, then create users with temporary passwords |
+| POST | `/auth/users/{id}/reset-code` | Admin: issue a one time reset code |
 | PATCH | `/auth/users/{id}/expiry` \| `/department` \| `/department-head` | Admin: edit a user |
 | DELETE | `/auth/users/{id}` | Admin: remove a user |
 | GET / POST / DELETE | `/memory` | Persistent notes-style memory (per user) |

@@ -8,11 +8,18 @@ _READER_CACHE: dict[tuple, object] = {}
 _MIN_TEXT_CHARS_PER_PAGE = 30
 
 
-def _get_reader(languages: tuple):
-    if languages not in _READER_CACHE:
+def _get_reader(languages: tuple, gpu: bool = True):
+    key = (languages, gpu)
+    if key not in _READER_CACHE:
         import easyocr
-        _READER_CACHE[languages] = easyocr.Reader(list(languages))
-    return _READER_CACHE[languages]
+        _READER_CACHE[key] = easyocr.Reader(list(languages), gpu=gpu)
+    return _READER_CACHE[key]
+
+
+def read_image_bytes(data: bytes) -> str:
+    """The text in an image held in memory. Runs on the CPU, leaving the graphics memory to the model."""
+    reader = _get_reader(("en", "vi"), gpu=False)
+    return "\n".join(reader.readtext(data, detail=0, paragraph=True)).strip()
 
 
 def _page_has_text(page) -> bool:

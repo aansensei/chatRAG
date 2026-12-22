@@ -1,14 +1,10 @@
 # application
 
-Use case layer. Only `retrieval/` has working code today.
+Use case layer. `retrieval/` runs the RAG pipeline. `graph/` extracts entities and relations for GraphRAG.
 
 | Folder | Status |
 |---|---|
-| `retrieval/` | **Active** — `ask_question.stream_ask` is the RAG pipeline |
-| `auth/` | Empty — login / JWT planned |
-| `ingestion/` | Empty — pipeline orchestration logic lives in `workers/` today |
-| `jobs/` | Empty — job status logic lives in `infrastructure/queue/redis/publisher.py` |
-| `permission/` | Empty — ACL planned for multi-user mode |
-| `review/` | Empty — human-review workflow planned |
+| `retrieval/` | **Active**. `ask_question.stream_ask` is the RAG pipeline. `attribute_sources.attribute` checks the finished answer against the excerpts. |
+| `graph/` | **Active**. `extract_graph.extract_entities_relations` pulls entities and relations from a chunk. `is_graph_enabled` skips the `default` collection. |
 
-See `retrieval/README.md` for the only currently implemented use case.
+See `retrieval/README.md` for the retrieval use case. Graph facts are stored through `infrastructure/vector/supabase/graph_repository.py` and added to the prompt at retrieval time.

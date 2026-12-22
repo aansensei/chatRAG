@@ -2,6 +2,9 @@
 import { flushSync } from "react-dom";
 import {
   Paperclip,
+  Image as ImageIcon,
+  KeyRound,
+  Monitor,
   ArrowUp,
   ArrowRight,
   ArrowDown,
@@ -33,7 +36,6 @@ import {
   Settings,
   Eye,
   EyeOff,
-  Sparkles,
   X as XIcon,
   Globe,
   ExternalLink,
@@ -51,17 +53,49 @@ import {
   Zap,
   Gauge,
   Brain,
+  Languages,
+  MessageSquare,
+  Menu,
+  Bookmark,
 } from "lucide-react";
+import { Logo, LogoIcon } from "./components/Logo";
+import { WaitingIndicator } from "./components/WaitingIndicator";
+import { SourceDrawer } from "./components/SourceDrawer";
+import { ChatImageStrip, draftPreview } from "./components/ChatImageStrip";
+import { ChangePasswordScreen } from "./components/ChangePasswordScreen";
+import { SessionsPanel } from "./components/SessionsPanel";
+import { AdminAccountTools, ResetCodeDialog } from "./components/AdminAccountTools";
+import { usePrefersReducedMotion } from "./usePrefersReducedMotion";
+import {
+  filesFromClipboard,
+  imageErrorText,
+  imageFilesFromList,
+  parseChatErrorDetail,
+  payloadImages,
+  persistImageMarkers,
+  readFileAsChatImage,
+  stripChatImagesForStorage,
+  visionBlocksSend,
+  type ChatImageDraft,
+  type ChatImageMarker,
+  type ImageErrorCode,
+  type VisionCapability,
+} from "./chatImages";
+import {
+  AUTH_TOKEN_KEY as SESSION_TOKEN_KEY,
+  isPasswordConfirmRequest,
+  shouldForceRelogin,
+} from "./authSession";
 
 type Toast = { id: string; msg: string; type: "success" | "error" | "info" };
 
 type Lang = "vi" | "en" | "zh" | "ja";
 
-const AUTH_TOKEN_KEY = "chatrag_auth_token";
+const AUTH_TOKEN_KEY = SESSION_TOKEN_KEY;
 const AUTH_USER_KEY = "chatrag_auth_user";
 const AUTH_EXPIRED_EVENT = "chatrag:auth-expired";
 
-// All backend API calls in this app hit relative paths under these prefixes — patching
+// All backend API calls in this app hit relative paths under these prefixes, patching
 // fetch once here means every existing and future call site automatically gets the
 // Authorization header, instead of threading it through ~20 scattered call sites.
 // Guarded so importing this module outside a browser (e.g. the vitest unit tests) doesn't crash.
@@ -71,15 +105,17 @@ if (typeof window !== "undefined") {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const isProtectedApi = /^\/(chat|ingest|memory|metrics|auth)(\/|$|\?)/.test(url);
     if (!isProtectedApi) return _rawFetch(input, init);
-    // /auth/* 401s (wrong password on login, or on the "confirm with password" flow) are
-    // expected, form-level errors — only a 401 on the OTHER apis means the session itself
-    // expired and should force a logout.
-    const isSessionGated = /^\/(chat|ingest|memory|metrics)(\/|$|\?)/.test(url);
+    const method = (init.method || (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")).toUpperCase();
     const token = localStorage.getItem(AUTH_TOKEN_KEY);
     const headers = new Headers(init.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return _rawFetch(input, { ...init, headers }).then((res) => {
-      if (isSessionGated && res.status === 401) {
+    return _rawFetch(input, { ...init, headers }).then(async (res) => {
+      if (res.status !== 401) return res;
+      let detail: unknown;
+      if (isPasswordConfirmRequest(url, method)) {
+        try { detail = (await res.clone().json())?.detail; } catch { detail = undefined; }
+      }
+      if (shouldForceRelogin(url, res.status, method, detail)) {
         localStorage.removeItem(AUTH_TOKEN_KEY);
         localStorage.removeItem(AUTH_USER_KEY);
         window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
@@ -89,7 +125,7 @@ if (typeof window !== "undefined") {
   };
 }
 
-const UI_STRINGS = {
+export const UI_STRINGS = {
   vi: {
     knowledgeBase: "Kho tài liệu",
     kbDocs: (n: number) => `${n} tài liệu`,
@@ -100,7 +136,7 @@ const UI_STRINGS = {
     thisWeek: "7 ngày trước",
     older: "Cũ hơn",
     pinned: "Đã ghim",
-    webSearchSuggestion: "Ciel cảm thấy thông tin nội bộ chưa đủ chắc chắn cho câu hỏi này — tham khảo thêm nguồn từ web có thể sẽ hữu ích. Bạn có muốn Ciel tìm trên web không?",
+    webSearchSuggestion: "Ciel cảm thấy thông tin nội bộ chưa đủ chắc chắn cho câu hỏi này, tham khảo thêm nguồn từ web có thể sẽ hữu ích. Bạn có muốn Ciel tìm trên web không?",
     webSearchSuggestionYes: "Có",
     webSearchSuggestionNo: "Không",
     webSearchSuggestionConfirmed: "Đang tìm kiếm trên web…",
@@ -148,7 +184,7 @@ const UI_STRINGS = {
     stepFiltering: "Đọc và lọc các đoạn liên quan…",
     stepGenerating: "Đang soạn câu trả lời…",
     chatPlaceholder: "Hỏi Ciel bất cứ điều gì…",
-    webPlaceholder: "Hỏi Ciel — sẽ tự tìm web…",
+    webPlaceholder: "Hỏi Ciel, sẽ tự tìm web…",
     chatConversation: "Hội thoại",
     chatNotes: "Ghi chú",
     activeChatBadge: "Đang mở",
@@ -171,15 +207,15 @@ const UI_STRINGS = {
     sourceMatch: "khớp với nguồn",
     sourceMatchBar: "Khớp với câu trả lời",
     sourceMatchHint: "Phần con số, tên và ý trong câu trả lời có thật trong tài liệu được trích",
-    noAnswerReturned: "Không nhận được phản hồi từ model — thử lại hoặc đổi sang model khác.",
+    noAnswerReturned: "Không nhận được phản hồi từ model, thử lại hoặc đổi sang model khác.",
     feedbackGoodTitle: "Câu trả lời hữu ích",
     feedbackBadTitle: "Câu trả lời chưa tốt",
     effortFast: "Nhanh",
     effortBalanced: "Trung bình",
     effortReasoning: "Suy luận",
-    effortFastTitle: "Trả lời nhanh nhất — bỏ qua các bước phân tích sâu",
+    effortFastTitle: "Trả lời nhanh nhất, bỏ qua các bước phân tích sâu",
     effortBalancedTitle: "Cân bằng tốc độ và độ chính xác (mặc định)",
-    effortReasoningTitle: "Phân tích kỹ hơn, đối chiếu nhiều nguồn — chậm hơn",
+    effortReasoningTitle: "Phân tích kỹ hơn, đối chiếu nhiều nguồn, chậm hơn",
     promptTemplatesBtn: "Mẫu prompt có sẵn",
     promptTemplatesHeader: "Mẫu prompt",
     deleteTemplateTitle: "Xóa mẫu",
@@ -189,7 +225,7 @@ const UI_STRINGS = {
     templateNoResults: "Không tìm thấy mẫu nào",
     templateNamePlaceholder: "Tên mẫu...",
     templatePromptPlaceholder: "Nội dung prompt...",
-    templatePlaceholderHint: "Mẹo: dùng [chỗ cần điền] trong prompt — khi chèn mẫu, phần này sẽ tự bôi đen để bạn gõ đè lên.",
+    templatePlaceholderHint: "Mẹo: dùng [chỗ cần điền] trong prompt, khi chèn mẫu, phần này sẽ tự bôi đen để bạn gõ đè lên.",
     saveBtn: "Lưu",
     addTemplateBtn: "Thêm mẫu mới",
     regenerateTitle: "Trả lời lại với model đang chọn",
@@ -213,7 +249,7 @@ const UI_STRINGS = {
     txDoneLabel: "✓ Hoàn tất",
     txErrorLabel: "Lỗi",
     txResetBtn: "Làm mới",
-    txResidualWarning: (n: number) => `Bản dịch còn sót ${n} ký tự Hán/Nhật chưa dịch — dấu hiệu model chưa xử lý hết văn bản khó. Thử lại với model mạnh hơn (Claude, Gemini 2.5) để có kết quả sạch.`,
+    txResidualWarning: (n: number) => `Bản dịch còn sót ${n} ký tự Hán/Nhật chưa dịch, dấu hiệu model chưa xử lý hết văn bản khó. Thử lại với model mạnh hơn (Claude, Gemini 2.5) để có kết quả sạch.`,
     txEmptyPlaceholder: "Bản dịch sẽ hiển thị ở đây",
     txNoApiKey: (provider: string) => `Chưa có API Key cho ${provider}. Vào ⚙ Model → nhập key, hoặc set ${provider.toUpperCase()}_API_KEY trong .env`,
     txJapaneseLabel: "Nhật",
@@ -271,6 +307,243 @@ const UI_STRINGS = {
     userMgmtExpiryNone: "Không giới hạn",
     userMgmtExpiryExpired: "Đã hết hạn",
     userMgmtExpiryClearTitle: "Xóa ngày hết hạn (không giới hạn)",
+
+    searchChats: "Tìm chat…",
+    selectChats: "Chọn nhiều chat",
+    noChatsYet: "Chưa có chat nào",
+    pinChat: "Ghim",
+    unpinChat: "Bỏ ghim",
+    deleteChat: "Xóa",
+    selectedCount: (n: number) => `${n} đã chọn`,
+    clearSelection: "Bỏ chọn",
+    deleteSelected: "Xóa đã chọn",
+    renameRequests: "Yêu cầu đổi tên",
+    newFolder: "Thư mục mới",
+    refreshKb: "Làm mới kho tài liệu",
+    confirmDeleteFolder: "Xóa cả thư mục?",
+    yes: "Có",
+    no: "Không",
+    renameFolder: "Đổi tên thư mục",
+    deleteFolder: "Xóa thư mục",
+    webSourcesLabel: "Nguồn từ web",
+    moreSources: (n: number) => `${n} nguồn nữa`,
+    collapseSources: "Thu gọn",
+    readingFile: (name: string) => `Đang đọc ${name}`,
+    retrievedExcerpt: "Đoạn trích",
+    openFullDocument: "Mở toàn bộ tài liệu",
+    copyExcerpt: "Sao chép",
+    copiedExcerpt: "Đã chép",
+    pageLabel: (n: number) => `Trang ${n}`,
+    disclaimer: "Ciel có thể sai. Hãy đối chiếu với tài liệu nội bộ.",
+    copyright: "Copyright © aansensei",
+    searchFiles: "Tìm tệp…",
+    emptyFolder: "Thư mục trống",
+    download: "Tải xuống",
+    dropToIngest: "Thả PDF hoặc ảnh để đưa vào kho tài liệu",
+    uploadingFile: (name: string) => `Đang tải "${name}"…`,
+    uploadFailed: (name: string) => `Không tải được "${name}". Thử lại.`,
+    profile: "Hồ sơ",
+    readingUrl: "Đang đọc",
+    readingUrlDone: "Đã đọc",
+    newNamePlaceholder: "Tên mới…",
+    reasonPlaceholder: "Nhập lý do…",
+    folderNamePrompt: "Tên thư mục…",
+    jpPastePlaceholder: "Dán văn bản tiếng Nhật vào đây…",
+    hybridLabel: "Kết hợp",
+    showPassword: "Hiện mật khẩu",
+    hidePassword: "Ẩn mật khẩu",
+    openSidebar: "Mở thanh bên",
+    closeSidebar: "Đóng thanh bên",
+    closePanel: "Đóng",
+    sendMessage: "Gửi",
+    attachFile: "Đính kèm tệp vào kho tài liệu",
+    scrollToBottom: "Xuống cuối hội thoại",
+    emptyKbHint: "Tải tệp lên để bắt đầu hỏi.",
+    retryHint: "Thử lại, hoặc chọn model khác.",
+    typewriterPhrases: ["Hỏi về tài liệu nội bộ", "Tìm điều khoản trong hợp đồng", "Đối chiếu chính sách với nguồn"],
+    emptyStateTitle: "Hỏi Ciel về tài liệu nội bộ",
+    webSearchOn: "Tắt tìm web",
+    webSearchOff: "Bật tìm web",
+    filesCount: (n: number) => `${n} tệp`,
+    loginWrongCredentials: "Sai email hoặc mật khẩu",
+    requestRename: "Yêu cầu đổi tên",
+    requestDeleteFolder: "Gửi yêu cầu xóa cả thư mục",
+    requestDeleteFile: "Gửi yêu cầu xóa",
+    renameEntireFolder: "Đổi tên cả thư mục",
+    deleteEntireFolder: "Xóa cả thư mục",
+    deleteFolderConfirm: "Xóa?",
+    deleteFolderGroupConfirm: "Xóa cả?",
+    moveToFolder: "Chuyển vào thư mục",
+    moveToPlaceholder: "Chuyển tới…",
+    deleteFile: "Xóa tệp",
+    deleteDocument: "Xóa tài liệu",
+    viewDocument: "Xem",
+    reupload: "Tải lại",
+    relinked: (name: string) => `Đã gắn lại "${name}"`,
+    reuploadFailed: "Tải lại thất bại",
+    fileMissing: "thiếu tệp",
+    noFile: "không có tệp",
+    chunksLabel: (n: number) => `${n} đoạn`,
+    cancelJob: "Hủy",
+    jobStuck: "Bị treo? Hãy hủy",
+    jobQueued: "Đang chờ",
+    jobExtracting: "Đang trích xuất văn bản…",
+    jobChunking: "Đang chia đoạn…",
+    jobEmbedding: "Đang tạo embedding…",
+    jobCompleted: "Sẵn sàng",
+    jobFailed: "Thất bại",
+    cannotPreview: "Không thể xem trực tiếp. Hãy tải về để mở.",
+    downloadFile: (name: string) => `Tải xuống ${name}`,
+    searchChatsBtn: "Tìm chat",
+    clearJpInput: "Xóa văn bản tiếng Nhật",
+    editPromptAria: "Sửa câu hỏi",
+    summaryHeading: "Ghi chú tóm tắt",
+    summaryLoading: "Đang tóm tắt tài liệu…",
+    summaryError: "Không thể tạo tóm tắt lúc này.",
+    newFolderBadge: "mới",
+    adminNoDept: "Admin không cần gán phòng ban để có quyền",
+    deptHeadTitle: "Trưởng phòng ban duyệt yêu cầu thêm hoặc xóa tài liệu trong phòng ban này",
+    duplicateSkipped: (name: string) => `"${name}" đã tồn tại trong thư mục này. Đã bỏ qua.`,
+    uploadFailedShort: (name: string) => `Không tải được "${name}"`,
+    uploadingShort: (name: string) => `Đang tải "${name}"…`,
+    deptHeadShort: "TP",
+    allFolders: "Tất cả thư mục",
+    translatorTitle: "Dịch tiếng Nhật",
+    translatorPair: "JP sang VN",
+    memoryHint: "Ciel sẽ luôn nhớ những điều này trong mọi cuộc trò chuyện. Có thể dán prompt dài.",
+    kbBrowserCounts: (docs: number, folders: number) => `${docs} tài liệu · ${folders} thư mục`,
+    pendingRequests: "Yêu cầu chờ duyệt",
+    noRequests: "Không có yêu cầu nào",
+    deleteDocRequest: "Xóa tài liệu:",
+    deleteFolderRequest: "Xóa cả thư mục:",
+    addDocRequest: "Thêm tài liệu:",
+    pendingStatus: "Chờ duyệt",
+    approvedStatus: "Đã duyệt",
+    rejectedStatus: "Từ chối",
+    rejectReasonLabel: "Lý do từ chối",
+    rejectReasonShown: (reason: string) => `Lý do: ${reason}`,
+    confirmDeleteAll: (name: string) => `Chắc chắn xóa toàn bộ tài liệu trong "${name}"? Không thể hoàn tác trừ khi còn file gốc.`,
+    confirmDeleteAllBtn: "Có, xóa hết",
+    approveBtn: "Duyệt",
+    rejectBtn: "Từ chối",
+    sendRequestBtn: "Gửi yêu cầu",
+    renameRequestTitle: (name: string) => `Yêu cầu đổi tên "${name}"`,
+    renameRequestHint: "Admin hoặc Ban Giám đốc sẽ xem và duyệt yêu cầu này.",
+    requestSentRename: (name: string) => `Đã gửi yêu cầu đổi tên "${name}", chờ admin duyệt`,
+    requestSentDelete: (name: string) => `Đã gửi yêu cầu xóa "${name}", chờ duyệt`,
+    requestFailed: "Gửi yêu cầu thất bại",
+    requestApproved: "Đã duyệt yêu cầu",
+    requestApproveFailed: "Duyệt yêu cầu thất bại",
+    requestRejected: "Đã từ chối yêu cầu",
+    requestRejectFailed: "Từ chối yêu cầu thất bại",
+    sensitivityUpdateFailed: "Không thể đổi mức độ bảo mật",
+    memorySaveFailed: "Không thể lưu bộ nhớ",
+    feedbackSaveFailed: "Không lưu được phản hồi",
+    deptHeadCheckbox: "Trưởng phòng ban, duyệt yêu cầu thêm hoặc xóa tài liệu trong phòng",
+    viaEnv: "qua .env",
+    foldersSelected: (n: number) => `${n} thư mục đã chọn`,
+    backToAllFolders: "Tất cả thư mục",
+    exportSources: "Nguồn",
+    exportYou: "Bạn",
+    attachImage: "Hỏi về một ảnh",
+    removeImage: "Gỡ ảnh",
+    imageAttached: "Ảnh đính kèm",
+    imageAttachedReload: "Ảnh đã gửi. Ảnh thu nhỏ chỉ hiện trong phiên này.",
+    dropImageToAsk: "Thả ảnh vào ô hỏi để hỏi Ciel",
+    imageModelCannotSee: "Model đang chọn không đọc được ảnh. Chọn model khác hoặc gỡ ảnh rồi gửi lại.",
+    imageInvalid: "Không đọc được ảnh đính kèm. Gửi tệp PNG, JPEG hoặc WebP.",
+    imageTypeNotAllowed: "Chỉ nhận ảnh PNG, JPEG hoặc WebP.",
+    imageTooLarge: "Mỗi ảnh tối đa 4 MB.",
+    imageTooMany: "Mỗi câu hỏi tối đa 4 ảnh.",
+    imageWebpNotSupported: "Model đang chọn không nhận ảnh WebP. Gửi PNG hoặc JPEG, hoặc chọn model khác.",
+    imageCapabilityUnknown: "Không kiểm tra được model có đọc ảnh hay không. Ảnh vẫn được giữ lại.",
+    imageSendFailed: "Không gửi được ảnh. Thử lại.",
+    imageHint: "Ảnh này dùng để hỏi, không đưa vào kho tài liệu.",
+    forgotPassword: "Quên mật khẩu",
+    resetTitle: "Đặt lại mật khẩu",
+    resetSubtitle: "Nhập email, mã admin đã cấp và mật khẩu mới.",
+    resetCodePlaceholder: "Mã đặt lại",
+    resetNewPasswordPlaceholder: "Mật khẩu mới",
+    resetConfirmPlaceholder: "Nhập lại mật khẩu mới",
+    resetBtn: "Đặt lại mật khẩu",
+    resetLoading: "Đang đặt lại...",
+    resetSuccess: "Mật khẩu đã đổi. Đăng nhập lại bằng mật khẩu mới.",
+    resetInvalid: "Mã không đúng hoặc đã hết hạn.",
+    resetTooMany: "Thử quá nhiều lần. Đợi 15 phút rồi thử lại.",
+    resetFailed: "Không đặt lại được mật khẩu. Thử lại.",
+    backToLogin: "Quay lại đăng nhập",
+    changePasswordTitle: "Đổi mật khẩu",
+    changePasswordSubtitle: "Nhập mật khẩu hiện tại và mật khẩu mới.",
+    changePasswordForced: "Tài khoản này phải đổi mật khẩu trước khi dùng Ciel.",
+    currentPassword: "Mật khẩu hiện tại",
+    newPassword: "Mật khẩu mới",
+    confirmPassword: "Nhập lại mật khẩu mới",
+    changePasswordBtn: "Đổi mật khẩu",
+    changePasswordLoading: "Đang đổi...",
+    changePasswordSuccess: "Đã đổi mật khẩu.",
+    changePasswordMismatch: "Hai mật khẩu mới không khớp.",
+    changePasswordTooShort: "Mật khẩu phải có ít nhất 8 ký tự.",
+    changePasswordWrong: "Mật khẩu hiện tại không đúng.",
+    changePasswordFailed: "Không đổi được mật khẩu. Thử lại.",
+    passwordMinHint: "Mật khẩu mới cần ít nhất 8 ký tự.",
+    sessionsBtn: "Phiên đăng nhập",
+    sessionsTitle: "Thiết bị đã đăng nhập",
+    sessionsLastActivity: "Hoạt động gần nhất",
+    sessionsCurrent: "Thiết bị này",
+    sessionsEnd: "Kết thúc",
+    sessionsEndOthers: "Kết thúc các phiên khác",
+    sessionsEndAll: "Kết thúc mọi phiên",
+    sessionsEmpty: "Không có phiên nào.",
+    sessionsLoading: "Đang tải phiên...",
+    sessionsFailed: "Không tải được danh sách phiên.",
+    generateResetCode: "Tạo mã đặt lại",
+    resetCodeTitle: "Mã đặt lại mật khẩu",
+    resetCodeHint: "Hiện mã này một lần. Đưa cho người dùng. Mã hết hạn sau 30 phút và chỉ dùng được một lần.",
+    resetCodeExpires: "Hết hạn",
+    copyResetCode: "Sao chép mã",
+    resetCodeCopied: "Đã chép mã",
+    resetCodeFailed: "Không tạo được mã. Thử lại.",
+    csvImportTitle: "Nhập người dùng từ CSV",
+    csvImportHint: "Cột bắt buộc: email, role, department. Xem trước lỗi từng dòng trước khi tạo tài khoản.",
+    csvChooseFile: "Chọn tệp CSV",
+    csvPreview: "Xem trước",
+    csvConfirm: "Tạo tài khoản",
+    csvLine: "Dòng",
+    csvOk: "Hợp lệ",
+    csvNoFile: "Chưa chọn tệp.",
+    csvPreviewFailed: "Không xem trước được tệp CSV.",
+    csvConfirmFailed: "Không tạo được tài khoản. Sửa lỗi rồi thử lại.",
+    csvCreated: "Đã tạo tài khoản. Mật khẩu tạm chỉ hiện lần này.",
+    csvTempPassword: "Mật khẩu tạm",
+    csvDownloadPasswords: "Tải mật khẩu tạm",
+    csvHeaderEmail: "Email",
+    csvHeaderRole: "Vai trò",
+    csvHeaderDepartment: "Phòng ban",
+    csvHeaderErrors: "Lỗi",
+    csvFileErrors: "Lỗi tệp",
+    csvExportUsers: "Xuất danh sách người dùng",
+    csvExportFailed: "Không xuất được danh sách.",
+    imageOnlyQuestion: "Mô tả ảnh đính kèm.",
+    generationStopped: "Đã dừng tạo câu trả lời.",
+    generationStoppedEmpty: "Đã dừng trước khi có nội dung.",
+    chatFailed: "Không kết nối được kho tài liệu. Hãy thử lại.",
+    rateLimited: "Bạn gửi quá nhanh. Đợi một phút rồi thử lại.",
+    moveFailed: "Không chuyển được tài liệu.",
+    changePasswordSame: "Mật khẩu mới phải khác mật khẩu tạm.",
+    csvErrEmailRequired: "Thiếu email",
+    csvErrEmailInvalid: "Email không hợp lệ",
+    csvErrEmailExists: "Email đã tồn tại",
+    csvErrEmailDuplicated: "Email bị lặp trong file",
+    csvErrRole: "Vai trò phải là admin hoặc user",
+    csvErrDepartment: "Phòng ban không tồn tại",
+    csvErrHeadValue: "is_department_head phải là true hoặc false",
+    csvErrHeadNeedsDepartment: "Trưởng phòng phải có phòng ban",
+    csvErrExpires: "expires_at phải là YYYY-MM-DD hoặc unix timestamp",
+    csvErrNoHeader: "File không có dòng tiêu đề",
+    csvErrMissingColumns: "Thiếu cột",
+    csvErrNoRows: "File không có dòng dữ liệu",
+    csvErrTooLarge: "File CSV quá lớn",
+    csvErrTooManyRows: "File CSV có quá nhiều dòng",
   },
   en: {
     knowledgeBase: "Knowledge base",
@@ -282,7 +555,7 @@ const UI_STRINGS = {
     thisWeek: "Previous 7 days",
     older: "Older",
     pinned: "Pinned",
-    webSearchSuggestion: "Ciel feels the internal documents may not be enough to confidently answer this — checking the web could help. Want Ciel to search online?",
+    webSearchSuggestion: "Ciel feels the internal documents may not be enough to confidently answer this, checking the web could help. Want Ciel to search online?",
     webSearchSuggestionYes: "Yes",
     webSearchSuggestionNo: "No",
     webSearchSuggestionConfirmed: "Searching the web…",
@@ -330,7 +603,7 @@ const UI_STRINGS = {
     stepFiltering: "Evaluating relevance…",
     stepGenerating: "Generating answer…",
     chatPlaceholder: "Ask Ciel anything…",
-    webPlaceholder: "Ask Ciel — will search the web…",
+    webPlaceholder: "Ask Ciel, will search the web…",
     chatConversation: "Conversation",
     chatNotes: "Notes",
     activeChatBadge: "Active",
@@ -353,15 +626,15 @@ const UI_STRINGS = {
     sourceMatch: "found in sources",
     sourceMatchBar: "Match with the answer",
     sourceMatchHint: "How much of the answer's figures, names and wording is really in the cited documents",
-    noAnswerReturned: "No response from the model — try again or switch to a different model.",
+    noAnswerReturned: "No response from the model, try again or switch to a different model.",
     feedbackGoodTitle: "Good response",
     feedbackBadTitle: "Bad response",
     effortFast: "Fast",
     effortBalanced: "Balanced",
     effortReasoning: "Reasoning",
-    effortFastTitle: "Fastest response — skips deeper analysis steps",
+    effortFastTitle: "Fastest response, skips deeper analysis steps",
     effortBalancedTitle: "Balances speed and accuracy (default)",
-    effortReasoningTitle: "Deeper analysis, cross-references sources — slower",
+    effortReasoningTitle: "Deeper analysis, cross-references sources, slower",
     promptTemplatesBtn: "Prompt templates",
     promptTemplatesHeader: "Templates",
     deleteTemplateTitle: "Delete template",
@@ -371,7 +644,7 @@ const UI_STRINGS = {
     templateNoResults: "No templates found",
     templateNamePlaceholder: "Template name...",
     templatePromptPlaceholder: "Prompt content...",
-    templatePlaceholderHint: "Tip: use [fill-in text] in the prompt — it gets auto-selected when the template is inserted, so you can type right over it.",
+    templatePlaceholderHint: "Tip: use [fill-in text] in the prompt, it gets auto-selected when the template is inserted, so you can type right over it.",
     saveBtn: "Save",
     addTemplateBtn: "Add new template",
     regenerateTitle: "Regenerate with the currently selected model",
@@ -395,7 +668,7 @@ const UI_STRINGS = {
     txDoneLabel: "✓ Done",
     txErrorLabel: "Error",
     txResetBtn: "Reset",
-    txResidualWarning: (n: number) => `The translation still has ${n} untranslated Han/Japanese character${n === 1 ? "" : "s"} — a sign the model struggled with the difficult text. Try a stronger model (Claude, Gemini 2.5) for a cleaner result.`,
+    txResidualWarning: (n: number) => `The translation still has ${n} untranslated Han/Japanese character${n === 1 ? "" : "s"}, a sign the model struggled with the difficult text. Try a stronger model (Claude, Gemini 2.5) for a cleaner result.`,
     txEmptyPlaceholder: "Translation will appear here",
     txNoApiKey: (provider: string) => `No API key set for ${provider} yet. Go to ⚙ Model → enter a key, or set ${provider.toUpperCase()}_API_KEY in .env`,
     txJapaneseLabel: "Japanese",
@@ -453,6 +726,243 @@ const UI_STRINGS = {
     userMgmtExpiryNone: "No expiry",
     userMgmtExpiryExpired: "Expired",
     userMgmtExpiryClearTitle: "Clear expiry date (no limit)",
+
+    searchChats: "Search chats…",
+    selectChats: "Select multiple chats",
+    noChatsYet: "No chats yet",
+    pinChat: "Pin",
+    unpinChat: "Unpin",
+    deleteChat: "Delete",
+    selectedCount: (n: number) => `${n} selected`,
+    clearSelection: "Clear selection",
+    deleteSelected: "Delete selected",
+    renameRequests: "Rename requests",
+    newFolder: "New folder",
+    refreshKb: "Refresh knowledge base",
+    confirmDeleteFolder: "Delete the whole folder?",
+    yes: "Yes",
+    no: "No",
+    renameFolder: "Rename folder",
+    deleteFolder: "Delete folder",
+    webSourcesLabel: "Web sources",
+    moreSources: (n: number) => `${n} more`,
+    collapseSources: "Collapse",
+    readingFile: (name: string) => `Reading ${name}`,
+    retrievedExcerpt: "Retrieved excerpt",
+    openFullDocument: "Open full document",
+    copyExcerpt: "Copy",
+    copiedExcerpt: "Copied",
+    pageLabel: (n: number) => `Page ${n}`,
+    disclaimer: "Ciel can make mistakes. Check the internal documents.",
+    copyright: "Copyright © aansensei",
+    searchFiles: "Search files…",
+    emptyFolder: "Empty folder",
+    download: "Download",
+    dropToIngest: "Drop a PDF or image to add it to the knowledge base",
+    uploadingFile: (name: string) => `Uploading "${name}"…`,
+    uploadFailed: (name: string) => `Could not upload "${name}". Try again.`,
+    profile: "Profile",
+    readingUrl: "Reading",
+    readingUrlDone: "Read",
+    newNamePlaceholder: "New name…",
+    reasonPlaceholder: "Enter a reason…",
+    folderNamePrompt: "Folder name…",
+    jpPastePlaceholder: "Paste Japanese text here…",
+    hybridLabel: "Hybrid",
+    showPassword: "Show password",
+    hidePassword: "Hide password",
+    openSidebar: "Open sidebar",
+    closeSidebar: "Close sidebar",
+    closePanel: "Close",
+    sendMessage: "Send",
+    attachFile: "Attach a file to the knowledge base",
+    scrollToBottom: "Scroll to the latest message",
+    emptyKbHint: "Upload files to start asking.",
+    retryHint: "Try again, or choose another model.",
+    typewriterPhrases: ["Ask about internal documents", "Find a clause in a contract", "Check a policy against its source"],
+    emptyStateTitle: "Ask Ciel about internal documents",
+    webSearchOn: "Turn off web search",
+    webSearchOff: "Turn on web search",
+    filesCount: (n: number) => `${n} ${n === 1 ? "file" : "files"}`,
+    loginWrongCredentials: "Wrong email or password",
+    requestRename: "Request rename",
+    requestDeleteFolder: "Request folder deletion",
+    requestDeleteFile: "Request deletion",
+    renameEntireFolder: "Rename entire folder",
+    deleteEntireFolder: "Delete entire folder",
+    deleteFolderConfirm: "Delete?",
+    deleteFolderGroupConfirm: "Delete all?",
+    moveToFolder: "Move to folder",
+    moveToPlaceholder: "Move to…",
+    deleteFile: "Delete file",
+    deleteDocument: "Delete document",
+    viewDocument: "View",
+    reupload: "Re-upload",
+    relinked: (name: string) => `Relinked "${name}"`,
+    reuploadFailed: "Re-upload failed",
+    fileMissing: "file missing",
+    noFile: "no file",
+    chunksLabel: (n: number) => `${n} ${n === 1 ? "chunk" : "chunks"}`,
+    cancelJob: "Cancel",
+    jobStuck: "Stuck? Try cancelling",
+    jobQueued: "Queued",
+    jobExtracting: "Extracting text…",
+    jobChunking: "Chunking…",
+    jobEmbedding: "Embedding…",
+    jobCompleted: "Ready",
+    jobFailed: "Failed",
+    cannotPreview: "This file cannot be previewed. Download it to open.",
+    downloadFile: (name: string) => `Download ${name}`,
+    searchChatsBtn: "Search chats",
+    clearJpInput: "Clear Japanese text",
+    editPromptAria: "Edit question",
+    summaryHeading: "Summary note",
+    summaryLoading: "Summarizing document…",
+    summaryError: "Could not generate a summary right now.",
+    newFolderBadge: "new",
+    adminNoDept: "Admins already have access without a department",
+    deptHeadTitle: "Department head who approves add or delete requests in this department",
+    duplicateSkipped: (name: string) => `"${name}" already exists in this folder. Skipped.`,
+    uploadFailedShort: (name: string) => `Failed: "${name}"`,
+    uploadingShort: (name: string) => `Uploading "${name}"…`,
+    deptHeadShort: "Head",
+    allFolders: "All folders",
+    translatorTitle: "Japanese translator",
+    translatorPair: "JP to VN",
+    memoryHint: "Ciel will remember these in every conversation. Long prompts are fine.",
+    kbBrowserCounts: (docs: number, folders: number) => `${docs} docs · ${folders} folders`,
+    pendingRequests: "Pending requests",
+    noRequests: "No requests",
+    deleteDocRequest: "Delete document:",
+    deleteFolderRequest: "Delete folder:",
+    addDocRequest: "Add document:",
+    pendingStatus: "Pending",
+    approvedStatus: "Approved",
+    rejectedStatus: "Rejected",
+    rejectReasonLabel: "Rejection reason",
+    rejectReasonShown: (reason: string) => `Reason: ${reason}`,
+    confirmDeleteAll: (name: string) => `Delete every document in "${name}"? This cannot be undone unless the original files remain.`,
+    confirmDeleteAllBtn: "Yes, delete all",
+    approveBtn: "Approve",
+    rejectBtn: "Reject",
+    sendRequestBtn: "Send request",
+    renameRequestTitle: (name: string) => `Rename request for "${name}"`,
+    renameRequestHint: "An admin or the board will review this request.",
+    requestSentRename: (name: string) => `Rename request for "${name}" sent. Waiting for an admin.`,
+    requestSentDelete: (name: string) => `Delete request for "${name}" sent. Waiting for approval.`,
+    requestFailed: "Could not send the request",
+    requestApproved: "Request approved",
+    requestApproveFailed: "Could not approve the request",
+    requestRejected: "Request rejected",
+    requestRejectFailed: "Could not reject the request",
+    sensitivityUpdateFailed: "Could not change the sensitivity",
+    memorySaveFailed: "Could not save the memory",
+    feedbackSaveFailed: "Could not save feedback",
+    deptHeadCheckbox: "Department head, approves add or delete requests in this department",
+    viaEnv: "via .env",
+    foldersSelected: (n: number) => `${n} folders selected`,
+    backToAllFolders: "All folders",
+    exportSources: "Sources",
+    exportYou: "You",
+    attachImage: "Ask about an image",
+    removeImage: "Remove image",
+    imageAttached: "Attached image",
+    imageAttachedReload: "An image was sent. The thumbnail is kept only for this session.",
+    dropImageToAsk: "Drop an image on the composer to ask Ciel",
+    imageModelCannotSee: "The selected model cannot read images. Choose another model or remove the image before sending.",
+    imageInvalid: "The attached image could not be read. Send a PNG, JPEG or WebP file.",
+    imageTypeNotAllowed: "Only PNG, JPEG or WebP images are accepted.",
+    imageTooLarge: "Each image can be at most 4 MB.",
+    imageTooMany: "Each question can include at most 4 images.",
+    imageWebpNotSupported: "The selected model does not accept WebP. Send PNG or JPEG, or choose another model.",
+    imageCapabilityUnknown: "Could not check whether this model can read images. The image is still attached.",
+    imageSendFailed: "The image could not be sent. Try again.",
+    imageHint: "This image is for the question. It is not added to the knowledge base.",
+    forgotPassword: "Forgot password",
+    resetTitle: "Reset password",
+    resetSubtitle: "Enter your email, the code an admin gave you, and a new password.",
+    resetCodePlaceholder: "Reset code",
+    resetNewPasswordPlaceholder: "New password",
+    resetConfirmPlaceholder: "Confirm new password",
+    resetBtn: "Reset password",
+    resetLoading: "Resetting...",
+    resetSuccess: "Password updated. Sign in with the new password.",
+    resetInvalid: "The code is wrong or has expired.",
+    resetTooMany: "Too many attempts. Wait 15 minutes and try again.",
+    resetFailed: "The password could not be reset. Try again.",
+    backToLogin: "Back to sign in",
+    changePasswordTitle: "Change password",
+    changePasswordSubtitle: "Enter the current password and a new password.",
+    changePasswordForced: "This account must change its password before using Ciel.",
+    currentPassword: "Current password",
+    newPassword: "New password",
+    confirmPassword: "Confirm new password",
+    changePasswordBtn: "Change password",
+    changePasswordLoading: "Changing...",
+    changePasswordSuccess: "Password changed.",
+    changePasswordMismatch: "The new passwords do not match.",
+    changePasswordTooShort: "The password must be at least 8 characters.",
+    changePasswordWrong: "The current password is wrong.",
+    changePasswordFailed: "The password could not be changed. Try again.",
+    passwordMinHint: "The new password needs at least 8 characters.",
+    sessionsBtn: "Signed-in devices",
+    sessionsTitle: "Signed-in devices",
+    sessionsLastActivity: "Last activity",
+    sessionsCurrent: "This device",
+    sessionsEnd: "End",
+    sessionsEndOthers: "End other sessions",
+    sessionsEndAll: "End every session",
+    sessionsEmpty: "No sessions to show.",
+    sessionsLoading: "Loading sessions...",
+    sessionsFailed: "Could not load sessions.",
+    generateResetCode: "Create reset code",
+    resetCodeTitle: "Password reset code",
+    resetCodeHint: "This code is shown once. Give it to the user. It expires in 30 minutes and works only once.",
+    resetCodeExpires: "Expires",
+    copyResetCode: "Copy code",
+    resetCodeCopied: "Code copied",
+    resetCodeFailed: "Could not create a reset code. Try again.",
+    csvImportTitle: "Import users from CSV",
+    csvImportHint: "Required columns: email, role, department. Review row errors before any account is created.",
+    csvChooseFile: "Choose CSV file",
+    csvPreview: "Preview",
+    csvConfirm: "Create accounts",
+    csvLine: "Line",
+    csvOk: "Ready",
+    csvNoFile: "No file selected.",
+    csvPreviewFailed: "Could not preview the CSV file.",
+    csvConfirmFailed: "Could not create the accounts. Fix the errors and try again.",
+    csvCreated: "Accounts created. Temporary passwords are shown only this once.",
+    csvTempPassword: "Temporary password",
+    csvDownloadPasswords: "Download temporary passwords",
+    csvHeaderEmail: "Email",
+    csvHeaderRole: "Role",
+    csvHeaderDepartment: "Department",
+    csvHeaderErrors: "Errors",
+    csvFileErrors: "File errors",
+    csvExportUsers: "Export user list",
+    csvExportFailed: "Could not export the user list.",
+    imageOnlyQuestion: "Describe the attached image.",
+    generationStopped: "Generation stopped.",
+    generationStoppedEmpty: "Generation stopped before any output.",
+    chatFailed: "Could not reach the knowledge base. Please try again.",
+    rateLimited: "Too many requests. Wait a minute, then try again.",
+    moveFailed: "Could not move the document.",
+    changePasswordSame: "The new password must differ from the temporary one.",
+    csvErrEmailRequired: "Email is missing",
+    csvErrEmailInvalid: "Email is not valid",
+    csvErrEmailExists: "Email already exists",
+    csvErrEmailDuplicated: "Email appears twice in the file",
+    csvErrRole: "Role must be admin or user",
+    csvErrDepartment: "Department does not exist",
+    csvErrHeadValue: "is_department_head must be true or false",
+    csvErrHeadNeedsDepartment: "A department head needs a department",
+    csvErrExpires: "expires_at must be YYYY-MM-DD or a unix timestamp",
+    csvErrNoHeader: "The file has no header row",
+    csvErrMissingColumns: "Missing columns",
+    csvErrNoRows: "The file has no data rows",
+    csvErrTooLarge: "The CSV file is too large",
+    csvErrTooManyRows: "The CSV file has too many rows",
   },
   zh: {
     knowledgeBase: "知识库",
@@ -464,7 +974,7 @@ const UI_STRINGS = {
     thisWeek: "近 7 天",
     older: "更早",
     pinned: "已固定",
-    webSearchSuggestion: "Ciel 认为内部文档可能不足以确定地回答此问题——参考网络资料或许有帮助。需要 Ciel 联网搜索吗？",
+    webSearchSuggestion: "Ciel 认为内部文档可能不足以确定地回答此问题, 参考网络资料或许有帮助。需要 Ciel 联网搜索吗？",
     webSearchSuggestionYes: "需要",
     webSearchSuggestionNo: "不需要",
     webSearchSuggestionConfirmed: "正在联网搜索…",
@@ -512,7 +1022,7 @@ const UI_STRINGS = {
     stepFiltering: "筛选相关内容…",
     stepGenerating: "生成回答…",
     chatPlaceholder: "向 Ciel 提问…",
-    webPlaceholder: "向 Ciel 提问 — 将自动搜索网络…",
+    webPlaceholder: "向 Ciel 提问, 将自动搜索网络…",
     chatConversation: "对话",
     chatNotes: "笔记",
     activeChatBadge: "进行中",
@@ -535,15 +1045,15 @@ const UI_STRINGS = {
     sourceMatch: "与来源相符",
     sourceMatchBar: "与回答的匹配度",
     sourceMatchHint: "回答中的数字、名称和内容在引用文档中的实际占比",
-    noAnswerReturned: "模型未返回响应 — 请重试或切换其他模型。",
+    noAnswerReturned: "模型未返回响应, 请重试或切换其他模型。",
     feedbackGoodTitle: "回答很有帮助",
     feedbackBadTitle: "回答不太好",
     effortFast: "快速",
     effortBalanced: "均衡",
     effortReasoning: "深度推理",
-    effortFastTitle: "最快响应 — 跳过深入分析步骤",
+    effortFastTitle: "最快响应, 跳过深入分析步骤",
     effortBalancedTitle: "兼顾速度与准确性（默认）",
-    effortReasoningTitle: "更深入分析，交叉核对多个来源 — 速度较慢",
+    effortReasoningTitle: "更深入分析，交叉核对多个来源, 速度较慢",
     promptTemplatesBtn: "提示词模板",
     promptTemplatesHeader: "模板",
     deleteTemplateTitle: "删除模板",
@@ -553,7 +1063,7 @@ const UI_STRINGS = {
     templateNoResults: "未找到相关模板",
     templateNamePlaceholder: "模板名称...",
     templatePromptPlaceholder: "提示词内容...",
-    templatePlaceholderHint: "提示：在提示词中使用 [待填写内容] — 插入模板时会自动选中该部分，方便直接输入替换。",
+    templatePlaceholderHint: "提示：在提示词中使用 [待填写内容], 插入模板时会自动选中该部分，方便直接输入替换。",
     saveBtn: "保存",
     addTemplateBtn: "添加新模板",
     regenerateTitle: "使用当前选择的模型重新回答",
@@ -577,7 +1087,7 @@ const UI_STRINGS = {
     txDoneLabel: "✓ 完成",
     txErrorLabel: "错误",
     txResetBtn: "重置",
-    txResidualWarning: (n: number) => `译文中仍有 ${n} 个未翻译的汉字/日文字符 — 说明模型未能处理较难的文本。请尝试更强的模型（Claude、Gemini 2.5）以获得更干净的结果。`,
+    txResidualWarning: (n: number) => `译文中仍有 ${n} 个未翻译的汉字/日文字符, 说明模型未能处理较难的文本。请尝试更强的模型（Claude、Gemini 2.5）以获得更干净的结果。`,
     txEmptyPlaceholder: "译文将显示在这里",
     txNoApiKey: (provider: string) => `尚未设置 ${provider} 的 API Key。请前往 ⚙ 模型 → 输入密钥，或在 .env 中设置 ${provider.toUpperCase()}_API_KEY`,
     txJapaneseLabel: "日语",
@@ -635,6 +1145,243 @@ const UI_STRINGS = {
     userMgmtExpiryNone: "无限制",
     userMgmtExpiryExpired: "已过期",
     userMgmtExpiryClearTitle: "清除到期日期（无限制）",
+
+    searchChats: "搜索对话…",
+    selectChats: "多选对话",
+    noChatsYet: "暂无对话",
+    pinChat: "固定",
+    unpinChat: "取消固定",
+    deleteChat: "删除",
+    selectedCount: (n: number) => `已选 ${n} 项`,
+    clearSelection: "取消选择",
+    deleteSelected: "删除所选",
+    renameRequests: "重命名请求",
+    newFolder: "新建文件夹",
+    refreshKb: "刷新知识库",
+    confirmDeleteFolder: "删除整个文件夹？",
+    yes: "是",
+    no: "否",
+    renameFolder: "重命名文件夹",
+    deleteFolder: "删除文件夹",
+    webSourcesLabel: "网页来源",
+    moreSources: (n: number) => `还有 ${n} 个`,
+    collapseSources: "收起",
+    readingFile: (name: string) => `正在阅读 ${name}`,
+    retrievedExcerpt: "检索摘录",
+    openFullDocument: "打开完整文档",
+    copyExcerpt: "复制",
+    copiedExcerpt: "已复制",
+    pageLabel: (n: number) => `第 ${n} 页`,
+    disclaimer: "Ciel 可能会出错。请对照内部文档核实。",
+    copyright: "Copyright © aansensei",
+    searchFiles: "搜索文件…",
+    emptyFolder: "空文件夹",
+    download: "下载",
+    dropToIngest: "拖放 PDF 或图片以加入知识库",
+    uploadingFile: (name: string) => `正在上传 "${name}"…`,
+    uploadFailed: (name: string) => `无法上传 "${name}"。请重试。`,
+    profile: "个人资料",
+    readingUrl: "正在阅读",
+    readingUrlDone: "已阅读",
+    newNamePlaceholder: "新名称…",
+    reasonPlaceholder: "请输入原因…",
+    folderNamePrompt: "文件夹名称…",
+    jpPastePlaceholder: "在此粘贴日文文本…",
+    hybridLabel: "混合",
+    showPassword: "显示密码",
+    hidePassword: "隐藏密码",
+    openSidebar: "打开侧栏",
+    closeSidebar: "关闭侧栏",
+    closePanel: "关闭",
+    sendMessage: "发送",
+    attachFile: "将文件添加到知识库",
+    scrollToBottom: "滚动到最新消息",
+    emptyKbHint: "上传文件后即可提问。",
+    retryHint: "请重试，或更换模型。",
+    typewriterPhrases: ["询问内部文档", "查找合同条款", "对照政策原文"],
+    emptyStateTitle: "向 Ciel 询问内部文档",
+    webSearchOn: "关闭网页搜索",
+    webSearchOff: "开启网页搜索",
+    filesCount: (n: number) => `${n} 个文件`,
+    loginWrongCredentials: "邮箱或密码不正确",
+    requestRename: "申请重命名",
+    requestDeleteFolder: "申请删除整个文件夹",
+    requestDeleteFile: "申请删除",
+    renameEntireFolder: "重命名整个文件夹",
+    deleteEntireFolder: "删除整个文件夹",
+    deleteFolderConfirm: "删除？",
+    deleteFolderGroupConfirm: "全部删除？",
+    moveToFolder: "移动到文件夹",
+    moveToPlaceholder: "移动到…",
+    deleteFile: "删除文件",
+    deleteDocument: "删除文档",
+    viewDocument: "查看",
+    reupload: "重新上传",
+    relinked: (name: string) => `已重新关联 "${name}"`,
+    reuploadFailed: "重新上传失败",
+    fileMissing: "文件缺失",
+    noFile: "无文件",
+    chunksLabel: (n: number) => `${n} 个片段`,
+    cancelJob: "取消",
+    jobStuck: "卡住了？请取消",
+    jobQueued: "排队中",
+    jobExtracting: "正在提取文本…",
+    jobChunking: "正在分段…",
+    jobEmbedding: "正在生成向量…",
+    jobCompleted: "就绪",
+    jobFailed: "失败",
+    cannotPreview: "无法直接预览。请下载后打开。",
+    downloadFile: (name: string) => `下载 ${name}`,
+    searchChatsBtn: "搜索对话",
+    clearJpInput: "清除日文文本",
+    editPromptAria: "编辑问题",
+    summaryHeading: "摘要笔记",
+    summaryLoading: "正在总结文档…",
+    summaryError: "暂时无法生成摘要。",
+    newFolderBadge: "新",
+    adminNoDept: "管理员无需分配部门即可拥有权限",
+    deptHeadTitle: "部门负责人审批本部门的文档增删请求",
+    duplicateSkipped: (name: string) => `"${name}" 已存在于该文件夹，已跳过。`,
+    uploadFailedShort: (name: string) => `失败："${name}"`,
+    uploadingShort: (name: string) => `正在上传 "${name}"…`,
+    deptHeadShort: "主管",
+    allFolders: "全部文件夹",
+    translatorTitle: "日语翻译",
+    translatorPair: "日译越",
+    memoryHint: "Ciel 会在每次对话中记住这些内容。也可以粘贴较长的提示词。",
+    kbBrowserCounts: (docs: number, folders: number) => `${docs} 个文档 · ${folders} 个文件夹`,
+    pendingRequests: "待审批请求",
+    noRequests: "暂无请求",
+    deleteDocRequest: "删除文档：",
+    deleteFolderRequest: "删除整个文件夹：",
+    addDocRequest: "添加文档：",
+    pendingStatus: "待审批",
+    approvedStatus: "已批准",
+    rejectedStatus: "已拒绝",
+    rejectReasonLabel: "拒绝原因",
+    rejectReasonShown: (reason: string) => `原因：${reason}`,
+    confirmDeleteAll: (name: string) => `确定删除 "${name}" 中的全部文档？除非保留原始文件，否则无法撤销。`,
+    confirmDeleteAllBtn: "是，全部删除",
+    approveBtn: "批准",
+    rejectBtn: "拒绝",
+    sendRequestBtn: "发送请求",
+    renameRequestTitle: (name: string) => `重命名请求 "${name}"`,
+    renameRequestHint: "管理员或董事会将审核此请求。",
+    requestSentRename: (name: string) => `已发送 "${name}" 的重命名请求，等待管理员处理`,
+    requestSentDelete: (name: string) => `已发送 "${name}" 的删除请求，等待审批`,
+    requestFailed: "无法发送请求",
+    requestApproved: "请求已批准",
+    requestApproveFailed: "无法批准请求",
+    requestRejected: "请求已拒绝",
+    requestRejectFailed: "无法拒绝请求",
+    sensitivityUpdateFailed: "无法更改保密级别",
+    memorySaveFailed: "无法保存记忆",
+    feedbackSaveFailed: "无法保存反馈",
+    deptHeadCheckbox: "部门负责人，审批本部门的文档增删请求",
+    viaEnv: "来自 .env",
+    foldersSelected: (n: number) => `已选 ${n} 个文件夹`,
+    backToAllFolders: "全部文件夹",
+    exportSources: "来源",
+    exportYou: "你",
+    attachImage: "询问一张图片",
+    removeImage: "移除图片",
+    imageAttached: "已附图片",
+    imageAttachedReload: "已发送图片。缩略图仅在本次会话中保留。",
+    dropImageToAsk: "将图片拖到提问框以询问 Ciel",
+    imageModelCannotSee: "当前模型无法读取图片。请更换模型或移除图片后再发送。",
+    imageInvalid: "无法读取所附图片。请发送 PNG、JPEG 或 WebP 文件。",
+    imageTypeNotAllowed: "仅接受 PNG、JPEG 或 WebP 图片。",
+    imageTooLarge: "每张图片最大 4 MB。",
+    imageTooMany: "每个问题最多 4 张图片。",
+    imageWebpNotSupported: "当前模型不接受 WebP。请发送 PNG 或 JPEG，或更换模型。",
+    imageCapabilityUnknown: "无法确认该模型能否读取图片。图片仍保持附加。",
+    imageSendFailed: "图片未能发送。请重试。",
+    imageHint: "此图片用于提问，不会加入知识库。",
+    forgotPassword: "忘记密码",
+    resetTitle: "重置密码",
+    resetSubtitle: "输入邮箱、管理员提供的验证码和新密码。",
+    resetCodePlaceholder: "重置码",
+    resetNewPasswordPlaceholder: "新密码",
+    resetConfirmPlaceholder: "再次输入新密码",
+    resetBtn: "重置密码",
+    resetLoading: "正在重置...",
+    resetSuccess: "密码已更新。请用新密码登录。",
+    resetInvalid: "验证码不正确或已过期。",
+    resetTooMany: "尝试次数过多。请等待 15 分钟后再试。",
+    resetFailed: "无法重置密码。请重试。",
+    backToLogin: "返回登录",
+    changePasswordTitle: "修改密码",
+    changePasswordSubtitle: "输入当前密码和新密码。",
+    changePasswordForced: "此账户必须先修改密码才能使用 Ciel。",
+    currentPassword: "当前密码",
+    newPassword: "新密码",
+    confirmPassword: "确认新密码",
+    changePasswordBtn: "修改密码",
+    changePasswordLoading: "正在修改...",
+    changePasswordSuccess: "密码已修改。",
+    changePasswordMismatch: "两次输入的新密码不一致。",
+    changePasswordTooShort: "密码至少需要 8 个字符。",
+    changePasswordWrong: "当前密码不正确。",
+    changePasswordFailed: "无法修改密码。请重试。",
+    passwordMinHint: "新密码至少需要 8 个字符。",
+    sessionsBtn: "已登录设备",
+    sessionsTitle: "已登录设备",
+    sessionsLastActivity: "最近活动",
+    sessionsCurrent: "当前设备",
+    sessionsEnd: "结束",
+    sessionsEndOthers: "结束其他会话",
+    sessionsEndAll: "结束全部会话",
+    sessionsEmpty: "没有可显示的会话。",
+    sessionsLoading: "正在加载会话...",
+    sessionsFailed: "无法加载会话列表。",
+    generateResetCode: "生成重置码",
+    resetCodeTitle: "密码重置码",
+    resetCodeHint: "此码只显示一次。请交给用户。30 分钟后失效，且只能使用一次。",
+    resetCodeExpires: "过期时间",
+    copyResetCode: "复制验证码",
+    resetCodeCopied: "已复制",
+    resetCodeFailed: "无法生成重置码。请重试。",
+    csvImportTitle: "从 CSV 导入用户",
+    csvImportHint: "必填列：email、role、department。创建账户前先查看每行错误。",
+    csvChooseFile: "选择 CSV 文件",
+    csvPreview: "预览",
+    csvConfirm: "创建账户",
+    csvLine: "行",
+    csvOk: "可用",
+    csvNoFile: "尚未选择文件。",
+    csvPreviewFailed: "无法预览该 CSV 文件。",
+    csvConfirmFailed: "无法创建账户。请修正错误后重试。",
+    csvCreated: "账户已创建。临时密码仅显示这一次。",
+    csvTempPassword: "临时密码",
+    csvDownloadPasswords: "下载临时密码",
+    csvHeaderEmail: "邮箱",
+    csvHeaderRole: "角色",
+    csvHeaderDepartment: "部门",
+    csvHeaderErrors: "错误",
+    csvFileErrors: "文件错误",
+    csvExportUsers: "导出用户列表",
+    csvExportFailed: "无法导出用户列表。",
+    imageOnlyQuestion: "请描述所附图片。",
+    generationStopped: "已停止生成。",
+    generationStoppedEmpty: "在输出内容前已停止。",
+    chatFailed: "无法连接知识库。请重试。",
+    rateLimited: "请求过于频繁。请一分钟后重试。",
+    moveFailed: "无法移动文档。",
+    changePasswordSame: "新密码不能与临时密码相同。",
+    csvErrEmailRequired: "缺少邮箱",
+    csvErrEmailInvalid: "邮箱无效",
+    csvErrEmailExists: "邮箱已存在",
+    csvErrEmailDuplicated: "邮箱在文件中重复",
+    csvErrRole: "角色必须是 admin 或 user",
+    csvErrDepartment: "部门不存在",
+    csvErrHeadValue: "is_department_head 必须是 true 或 false",
+    csvErrHeadNeedsDepartment: "部门负责人必须指定部门",
+    csvErrExpires: "expires_at 必须是 YYYY-MM-DD 或 unix 时间戳",
+    csvErrNoHeader: "文件没有标题行",
+    csvErrMissingColumns: "缺少列",
+    csvErrNoRows: "文件没有数据行",
+    csvErrTooLarge: "CSV 文件过大",
+    csvErrTooManyRows: "CSV 文件行数过多",
   },
   ja: {
     knowledgeBase: "ナレッジベース",
@@ -694,7 +1441,7 @@ const UI_STRINGS = {
     stepFiltering: "関連箇所を絞り込み中…",
     stepGenerating: "回答を生成中…",
     chatPlaceholder: "Ciel に何でも質問…",
-    webPlaceholder: "Ciel に質問 — ウェブで検索します…",
+    webPlaceholder: "Ciel に質問, ウェブで検索します…",
     chatConversation: "会話",
     chatNotes: "メモ",
     activeChatBadge: "開いています",
@@ -717,15 +1464,15 @@ const UI_STRINGS = {
     sourceMatch: "出典と一致",
     sourceMatchBar: "回答との一致度",
     sourceMatchHint: "回答の数値・名称・内容のうち、引用文書に実際に含まれる割合",
-    noAnswerReturned: "モデルから応答がありませんでした — 再試行するか、別のモデルに切り替えてください。",
+    noAnswerReturned: "モデルから応答がありませんでした, 再試行するか、別のモデルに切り替えてください。",
     feedbackGoodTitle: "役に立った回答",
     feedbackBadTitle: "不十分な回答",
     effortFast: "高速",
     effortBalanced: "バランス",
     effortReasoning: "推論重視",
-    effortFastTitle: "最速の応答 — 深い分析ステップを省略します",
+    effortFastTitle: "最速の応答, 深い分析ステップを省略します",
     effortBalancedTitle: "速度と精度のバランス（デフォルト）",
-    effortReasoningTitle: "より深く分析し、複数の情報源を照合します — 低速",
+    effortReasoningTitle: "より深く分析し、複数の情報源を照合します, 低速",
     promptTemplatesBtn: "プロンプトテンプレート",
     promptTemplatesHeader: "テンプレート",
     deleteTemplateTitle: "テンプレートを削除",
@@ -759,7 +1506,7 @@ const UI_STRINGS = {
     txDoneLabel: "✓ 完了",
     txErrorLabel: "エラー",
     txResetBtn: "リセット",
-    txResidualWarning: (n: number) => `翻訳に未翻訳の漢字・日本語文字が${n}文字残っています — モデルが難しいテキストを処理しきれなかった可能性があります。より高性能なモデル（Claude、Gemini 2.5）で再試行してください。`,
+    txResidualWarning: (n: number) => `翻訳に未翻訳の漢字・日本語文字が${n}文字残っています, モデルが難しいテキストを処理しきれなかった可能性があります。より高性能なモデル（Claude、Gemini 2.5）で再試行してください。`,
     txEmptyPlaceholder: "翻訳結果はここに表示されます",
     txNoApiKey: (provider: string) => `${provider} の API キーが未設定です。⚙ モデル → キーを入力するか、.env に ${provider.toUpperCase()}_API_KEY を設定してください`,
     txJapaneseLabel: "日本語",
@@ -817,6 +1564,243 @@ const UI_STRINGS = {
     userMgmtExpiryNone: "無期限",
     userMgmtExpiryExpired: "期限切れ",
     userMgmtExpiryClearTitle: "有効期限を削除（無期限にする）",
+
+    searchChats: "チャットを検索…",
+    selectChats: "チャットを複数選択",
+    noChatsYet: "チャットはまだありません",
+    pinChat: "ピン留め",
+    unpinChat: "ピン留め解除",
+    deleteChat: "削除",
+    selectedCount: (n: number) => `${n} 件選択中`,
+    clearSelection: "選択を解除",
+    deleteSelected: "選択項目を削除",
+    renameRequests: "名前変更リクエスト",
+    newFolder: "新しいフォルダ",
+    refreshKb: "ナレッジベースを更新",
+    confirmDeleteFolder: "フォルダ全体を削除しますか？",
+    yes: "はい",
+    no: "いいえ",
+    renameFolder: "フォルダ名を変更",
+    deleteFolder: "フォルダを削除",
+    webSourcesLabel: "ウェブ出典",
+    moreSources: (n: number) => `他 ${n} 件`,
+    collapseSources: "折りたたむ",
+    readingFile: (name: string) => `${name} を読んでいます`,
+    retrievedExcerpt: "抽出箇所",
+    openFullDocument: "文書全体を開く",
+    copyExcerpt: "コピー",
+    copiedExcerpt: "コピー済み",
+    pageLabel: (n: number) => `${n} ページ`,
+    disclaimer: "Ciel は誤ることがあります。社内資料と照合してください。",
+    copyright: "Copyright © aansensei",
+    searchFiles: "ファイルを検索…",
+    emptyFolder: "空のフォルダ",
+    download: "ダウンロード",
+    dropToIngest: "PDF または画像をドロップしてナレッジベースに追加",
+    uploadingFile: (name: string) => `"${name}" をアップロード中…`,
+    uploadFailed: (name: string) => `"${name}" をアップロードできませんでした。再試行してください。`,
+    profile: "プロフィール",
+    readingUrl: "読み込み中",
+    readingUrlDone: "読み込み済み",
+    newNamePlaceholder: "新しい名前…",
+    reasonPlaceholder: "理由を入力…",
+    folderNamePrompt: "フォルダ名…",
+    jpPastePlaceholder: "日本語のテキストをここに貼り付けてください…",
+    hybridLabel: "ハイブリッド",
+    showPassword: "パスワードを表示",
+    hidePassword: "パスワードを隠す",
+    openSidebar: "サイドバーを開く",
+    closeSidebar: "サイドバーを閉じる",
+    closePanel: "閉じる",
+    sendMessage: "送信",
+    attachFile: "ナレッジベースにファイルを追加",
+    scrollToBottom: "最新のメッセージへ移動",
+    emptyKbHint: "ファイルをアップロードして質問を始められます。",
+    retryHint: "再試行するか、別のモデルを選んでください。",
+    typewriterPhrases: ["社内資料について質問する", "契約の条項を探す", "方針を出典と照合する"],
+    emptyStateTitle: "社内資料について Ciel に質問",
+    webSearchOn: "ウェブ検索をオフ",
+    webSearchOff: "ウェブ検索をオン",
+    filesCount: (n: number) => `${n} 件のファイル`,
+    loginWrongCredentials: "メールアドレスまたはパスワードが正しくありません",
+    requestRename: "名前変更を依頼",
+    requestDeleteFolder: "フォルダ削除を依頼",
+    requestDeleteFile: "削除を依頼",
+    renameEntireFolder: "フォルダ全体の名前を変更",
+    deleteEntireFolder: "フォルダ全体を削除",
+    deleteFolderConfirm: "削除しますか？",
+    deleteFolderGroupConfirm: "すべて削除しますか？",
+    moveToFolder: "フォルダへ移動",
+    moveToPlaceholder: "移動先…",
+    deleteFile: "ファイルを削除",
+    deleteDocument: "ドキュメントを削除",
+    viewDocument: "表示",
+    reupload: "再アップロード",
+    relinked: (name: string) => `"${name}" を再リンクしました`,
+    reuploadFailed: "再アップロードに失敗しました",
+    fileMissing: "ファイルがありません",
+    noFile: "ファイルなし",
+    chunksLabel: (n: number) => `${n} チャンク`,
+    cancelJob: "キャンセル",
+    jobStuck: "停止していますか？キャンセルしてください",
+    jobQueued: "待機中",
+    jobExtracting: "テキストを抽出中…",
+    jobChunking: "分割中…",
+    jobEmbedding: "埋め込み中…",
+    jobCompleted: "準備完了",
+    jobFailed: "失敗",
+    cannotPreview: "このファイルは直接表示できません。ダウンロードして開いてください。",
+    downloadFile: (name: string) => `${name} をダウンロード`,
+    searchChatsBtn: "チャットを検索",
+    clearJpInput: "日本語テキストを消去",
+    editPromptAria: "質問を編集",
+    summaryHeading: "要約ノート",
+    summaryLoading: "ドキュメントを要約中…",
+    summaryError: "現在要約を生成できません。",
+    newFolderBadge: "新規",
+    adminNoDept: "管理者は部門の割り当てなしで権限があります",
+    deptHeadTitle: "この部門の資料追加と削除の依頼を承認する部門長",
+    duplicateSkipped: (name: string) => `"${name}" はこのフォルダに既にあります。スキップしました。`,
+    uploadFailedShort: (name: string) => `失敗: "${name}"`,
+    uploadingShort: (name: string) => `"${name}" をアップロード中…`,
+    deptHeadShort: "長",
+    allFolders: "すべてのフォルダ",
+    translatorTitle: "日本語翻訳",
+    translatorPair: "日本語からベトナム語",
+    memoryHint: "Ciel は毎回の会話でこれらを覚えます。長いプロンプトも貼り付けできます。",
+    kbBrowserCounts: (docs: number, folders: number) => `${docs} 件の資料 · ${folders} フォルダ`,
+    pendingRequests: "承認待ちの依頼",
+    noRequests: "依頼はありません",
+    deleteDocRequest: "資料を削除:",
+    deleteFolderRequest: "フォルダ全体を削除:",
+    addDocRequest: "資料を追加:",
+    pendingStatus: "承認待ち",
+    approvedStatus: "承認済み",
+    rejectedStatus: "却下",
+    rejectReasonLabel: "却下の理由",
+    rejectReasonShown: (reason: string) => `理由: ${reason}`,
+    confirmDeleteAll: (name: string) => `"${name}" 内の資料をすべて削除しますか？元のファイルが残っていない限り元に戻せません。`,
+    confirmDeleteAllBtn: "はい、すべて削除",
+    approveBtn: "承認",
+    rejectBtn: "却下",
+    sendRequestBtn: "依頼を送る",
+    renameRequestTitle: (name: string) => `"${name}" の名前変更依頼`,
+    renameRequestHint: "管理者または役員がこの依頼を確認します。",
+    requestSentRename: (name: string) => `"${name}" の名前変更依頼を送りました。管理者の確認待ちです。`,
+    requestSentDelete: (name: string) => `"${name}" の削除依頼を送りました。承認待ちです。`,
+    requestFailed: "依頼を送れませんでした",
+    requestApproved: "依頼を承認しました",
+    requestApproveFailed: "依頼を承認できませんでした",
+    requestRejected: "依頼を却下しました",
+    requestRejectFailed: "依頼を却下できませんでした",
+    sensitivityUpdateFailed: "機密レベルを変更できませんでした",
+    memorySaveFailed: "メモリを保存できませんでした",
+    feedbackSaveFailed: "フィードバックを保存できませんでした",
+    deptHeadCheckbox: "部門長。この部門の資料追加と削除の依頼を承認します",
+    viaEnv: ".env から",
+    foldersSelected: (n: number) => `${n} フォルダを選択中`,
+    backToAllFolders: "すべてのフォルダ",
+    exportSources: "出典",
+    exportYou: "あなた",
+    attachImage: "画像について質問する",
+    removeImage: "画像を外す",
+    imageAttached: "添付画像",
+    imageAttachedReload: "画像を送信しました。サムネイルはこのセッション中だけ表示されます。",
+    dropImageToAsk: "質問欄に画像をドロップして Ciel に質問します",
+    imageModelCannotSee: "選択中のモデルは画像を読めません。別のモデルを選ぶか、画像を外してから送信してください。",
+    imageInvalid: "添付画像を読み取れませんでした。PNG、JPEG、WebP を送ってください。",
+    imageTypeNotAllowed: "PNG、JPEG、WebP の画像だけを受け付けます。",
+    imageTooLarge: "画像は1枚あたり最大 4 MB です。",
+    imageTooMany: "1つの質問に付けられる画像は最大 4 枚です。",
+    imageWebpNotSupported: "選択中のモデルは WebP を受け付けません。PNG か JPEG を送るか、別のモデルを選んでください。",
+    imageCapabilityUnknown: "このモデルが画像を読めるか確認できませんでした。画像は添付したままです。",
+    imageSendFailed: "画像を送信できませんでした。もう一度お試しください。",
+    imageHint: "この画像は質問用です。ナレッジベースには追加されません。",
+    forgotPassword: "パスワードを忘れた",
+    resetTitle: "パスワードを再設定",
+    resetSubtitle: "メール、管理者が渡したコード、新しいパスワードを入力してください。",
+    resetCodePlaceholder: "再設定コード",
+    resetNewPasswordPlaceholder: "新しいパスワード",
+    resetConfirmPlaceholder: "新しいパスワードを再入力",
+    resetBtn: "パスワードを再設定",
+    resetLoading: "再設定しています...",
+    resetSuccess: "パスワードを更新しました。新しいパスワードでログインしてください。",
+    resetInvalid: "コードが違うか、期限切れです。",
+    resetTooMany: "試行回数が多すぎます。15 分待ってから再度お試しください。",
+    resetFailed: "パスワードを再設定できませんでした。もう一度お試しください。",
+    backToLogin: "ログインに戻る",
+    changePasswordTitle: "パスワードを変更",
+    changePasswordSubtitle: "現在のパスワードと新しいパスワードを入力してください。",
+    changePasswordForced: "このアカウントは、Ciel を使う前にパスワードを変更する必要があります。",
+    currentPassword: "現在のパスワード",
+    newPassword: "新しいパスワード",
+    confirmPassword: "新しいパスワードを確認",
+    changePasswordBtn: "パスワードを変更",
+    changePasswordLoading: "変更しています...",
+    changePasswordSuccess: "パスワードを変更しました。",
+    changePasswordMismatch: "新しいパスワードが一致しません。",
+    changePasswordTooShort: "パスワードは 8 文字以上必要です。",
+    changePasswordWrong: "現在のパスワードが正しくありません。",
+    changePasswordFailed: "パスワードを変更できませんでした。もう一度お試しください。",
+    passwordMinHint: "新しいパスワードは 8 文字以上必要です。",
+    sessionsBtn: "ログイン中の端末",
+    sessionsTitle: "ログイン中の端末",
+    sessionsLastActivity: "最終操作",
+    sessionsCurrent: "この端末",
+    sessionsEnd: "終了",
+    sessionsEndOthers: "他のセッションを終了",
+    sessionsEndAll: "すべてのセッションを終了",
+    sessionsEmpty: "表示できるセッションがありません。",
+    sessionsLoading: "セッションを読み込んでいます...",
+    sessionsFailed: "セッション一覧を読み込めませんでした。",
+    generateResetCode: "再設定コードを作成",
+    resetCodeTitle: "パスワード再設定コード",
+    resetCodeHint: "このコードは一度だけ表示されます。ユーザーに渡してください。30 分で期限切れになり、1 回だけ使えます。",
+    resetCodeExpires: "有効期限",
+    copyResetCode: "コードをコピー",
+    resetCodeCopied: "コピーしました",
+    resetCodeFailed: "再設定コードを作成できませんでした。もう一度お試しください。",
+    csvImportTitle: "CSV からユーザーを取り込む",
+    csvImportHint: "必須列は email、role、department です。アカウントを作る前に各行のエラーを確認します。",
+    csvChooseFile: "CSV ファイルを選ぶ",
+    csvPreview: "プレビュー",
+    csvConfirm: "アカウントを作成",
+    csvLine: "行",
+    csvOk: "問題なし",
+    csvNoFile: "ファイルが選ばれていません。",
+    csvPreviewFailed: "CSV ファイルをプレビューできませんでした。",
+    csvConfirmFailed: "アカウントを作成できませんでした。エラーを直してから再度お試しください。",
+    csvCreated: "アカウントを作成しました。一時パスワードはこの一度だけ表示されます。",
+    csvTempPassword: "一時パスワード",
+    csvDownloadPasswords: "一時パスワードをダウンロード",
+    csvHeaderEmail: "メール",
+    csvHeaderRole: "役割",
+    csvHeaderDepartment: "部署",
+    csvHeaderErrors: "エラー",
+    csvFileErrors: "ファイルのエラー",
+    csvExportUsers: "ユーザー一覧を書き出す",
+    csvExportFailed: "ユーザー一覧を書き出せませんでした。",
+    imageOnlyQuestion: "添付した画像を説明してください。",
+    generationStopped: "生成を停止しました。",
+    generationStoppedEmpty: "出力の前に停止しました。",
+    chatFailed: "ナレッジベースに接続できませんでした。もう一度お試しください。",
+    rateLimited: "リクエストが多すぎます。1分ほど待ってからもう一度お試しください。",
+    moveFailed: "ドキュメントを移動できませんでした。",
+    changePasswordSame: "新しいパスワードは一時パスワードと別にしてください。",
+    csvErrEmailRequired: "メールがありません",
+    csvErrEmailInvalid: "メールの形式が正しくありません",
+    csvErrEmailExists: "このメールは登録済みです",
+    csvErrEmailDuplicated: "ファイル内でメールが重複しています",
+    csvErrRole: "役割は admin か user にしてください",
+    csvErrDepartment: "部署が存在しません",
+    csvErrHeadValue: "is_department_head は true か false にしてください",
+    csvErrHeadNeedsDepartment: "部門長には部署が必要です",
+    csvErrExpires: "expires_at は YYYY-MM-DD か unix タイムスタンプにしてください",
+    csvErrNoHeader: "ファイルに見出し行がありません",
+    csvErrMissingColumns: "列が足りません",
+    csvErrNoRows: "ファイルにデータ行がありません",
+    csvErrTooLarge: "CSV ファイルが大きすぎます",
+    csvErrTooManyRows: "CSV ファイルの行が多すぎます",
   },
 } as const;
 
@@ -839,7 +1823,7 @@ type KBDocument = {
   has_file?: boolean;
   file_path?: string;
   sensitivity?: "public" | "internal" | "confidential" | "secret";
-  // Which page to jump to on open — distinct from `pages` (the document's
+  // Which page to jump to on open, distinct from `pages` (the document's
   // total page count). Set when opening from a chat citation whose retrieved
   // chunk started at a known PDF page.
   openAtPage?: number;
@@ -876,6 +1860,7 @@ type Message = {
   suggestWebSearch?: boolean;
   feedback?: "up" | "down";
   model?: string;
+  images?: ChatImageMarker[];
 };
 
 type Chat = {
@@ -898,14 +1883,15 @@ function chatsStorageKey(userId: string | null | undefined): string {
 function loadChatsFromStorage(userId: string | null | undefined): Chat[] {
   try {
     const raw = localStorage.getItem(chatsStorageKey(userId));
-    return raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? stripChatImagesForStorage(parsed) : [];
   } catch {
     return [];
   }
 }
 
 function saveChatsToStorage(chats: Chat[], userId: string | null | undefined) {
-  localStorage.setItem(chatsStorageKey(userId), JSON.stringify(chats));
+  localStorage.setItem(chatsStorageKey(userId), JSON.stringify(stripChatImagesForStorage(chats)));
 }
 
 type PromptTemplate = { id: string; name: string; prompt: string; pinned?: boolean };
@@ -1112,7 +2098,7 @@ function formatSourceLines(m: Message): string[] {
   return lines;
 }
 
-function buildDocx(title: string, messages: { role: string; content: string; sourceLines?: string[] }[]): Blob {
+function buildDocx(title: string, messages: { role: string; content: string; sourceLines?: string[] }[], labels: { you: string; sources: string }): Blob {
   const enc = new TextEncoder();
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const para = (text: string, bold = false) => {
@@ -1121,10 +2107,10 @@ function buildDocx(title: string, messages: { role: string; content: string; sou
   };
   const body = [para(title, true)];
   for (const m of messages) {
-    body.push(para(m.role === "user" ? "Bạn:" : "Ciel:", true));
+    body.push(para(m.role === "user" ? `${labels.you}:` : "Ciel:", true));
     body.push(para(m.content.trim()));
     if (m.sourceLines && m.sourceLines.length) {
-      body.push(para("Nguồn: " + m.sourceLines.join(", ")));
+      body.push(para(`${labels.sources}: ` + m.sourceLines.join(", ")));
     }
   }
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1169,70 +2155,6 @@ function tryConvertListToTable(text: string, colItem: string, colContent: string
 
 // ── Sub-components ─────────────────────────────────────────────────────────
 
-function LogoIcon({ size = 24 }: { size?: number }) {
-  return (
-    <img
-      src="/favicon-96x96.png"
-      alt="chatRAG"
-      draggable={false}
-      onDragStart={(e) => e.preventDefault()}
-      className="shrink-0 select-none"
-      style={{ width: size, height: size, borderRadius: size * 0.32 }}
-    />
-  );
-}
-
-/* SVG gradient text — avoids backgroundClip:text which breaks in some renderers */
-function RAGText({ fontSize, opacity = 1 }: { fontSize: number; opacity?: number }) {
-  const id = `rag-grad-${fontSize}`;
-  /* Approximate glyph metrics for Inter Bold "RAG":
-     width ≈ fontSize * 2.05, cap-height ≈ fontSize * 0.72 */
-  const w = Math.ceil(fontSize * 2.15);
-  const h = Math.ceil(fontSize * 1.1);
-  const baseline = Math.ceil(fontSize * 0.82);
-  return (
-    <svg
-      width={w}
-      height={h}
-      viewBox={`0 0 ${w} ${h}`}
-      style={{ display: "inline-block", verticalAlign: "middle", overflow: "visible", filter: "drop-shadow(0 3px 14px rgba(139,92,246,0.18))" }}
-      aria-label="RAG"
-    >
-      <defs>
-        <linearGradient id={id} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%"   stopColor="#06B6D4" stopOpacity={opacity} />
-          <stop offset="35%"  stopColor="#2563EB" stopOpacity={opacity} />
-          <stop offset="70%"  stopColor="#8B5CF6" stopOpacity={opacity} />
-          <stop offset="100%" stopColor="#F43F5E" stopOpacity={opacity} />
-        </linearGradient>
-      </defs>
-      <text
-        x="0"
-        y={baseline}
-        fill={`url(#${id})`}
-        fontFamily="Inter, -apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif"
-        fontSize={fontSize}
-        fontWeight="700"
-        letterSpacing="-0.01em"
-      >
-        RAG
-      </text>
-    </svg>
-  );
-}
-
-function Logo() {
-  return (
-    <span className="flex items-center gap-2 select-none">
-      <LogoIcon size={24} />
-      <span className="flex items-center" style={{ gap: 0 }}>
-        <span className="text-[15px] font-semibold tracking-tight" style={{ color: "#F5F5F7" }}>chat</span>
-        <RAGText fontSize={15} />
-      </span>
-    </span>
-  );
-}
-
 function SourceIcon({ type }: { type: Source["type"] }) {
   if (type === "pdf") return <FileText size={11} className="shrink-0" />;
   if (type === "database") return <Database size={11} className="shrink-0" />;
@@ -1274,16 +2196,16 @@ function SourceChip({
     <button
       id={id}
       onClick={onClick}
-      className="group flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all duration-200"
+      className="ui-chip group flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium"
       style={{
         background: active
           ? "rgba(59,130,246,0.15)"
-          : "rgba(28,28,30,0.9)",
+          : "var(--card)",
         border: active
           ? "1px solid rgba(59,130,246,0.4)"
-          : "1px solid rgba(255,255,255,0.07)",
-        color: active ? "#93c5fd" : "#86868B",
-        boxShadow: active ? "0 0 10px rgba(59,130,246,0.12)" : "none",
+          : "1px solid var(--border)",
+        color: active ? "var(--foreground)" : "var(--muted-foreground)",
+        borderRadius: "var(--radius-control)",
       }}
     >
       {number !== undefined && (
@@ -1345,11 +2267,11 @@ function InlineContent({ text, sources, onSourceClick }: {
           const src = sources?.find((x) => sourceNumber(sources, x) === n);
           if (src) {
             return (
-              <button key={i} onClick={() => onSourceClick(src)} title={src.title}
-                className="inline-flex items-center justify-center mx-0.5 px-1.5 rounded text-[10px] font-semibold transition-all"
-                style={{ background: "rgba(59,130,246,0.18)", border: "1px solid rgba(59,130,246,0.35)", color: "#93c5fd", verticalAlign: "middle", lineHeight: "1.4" }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(59,130,246,0.32)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(59,130,246,0.18)"; }}>
+              <button key={i} type="button" onClick={() => onSourceClick(src)} title={src.title}
+                data-citation={n}
+                aria-label={src.title}
+                className="ui-chip inline-flex items-center justify-center mx-0.5 px-1.5 text-[10px] font-semibold"
+                style={{ background: "rgba(59,130,246,0.18)", border: "1px solid rgba(59,130,246,0.35)", color: "var(--foreground)", verticalAlign: "middle", lineHeight: "1.4", borderRadius: "var(--radius-control)" }}>
                 {part}
               </button>
             );
@@ -1471,7 +2393,7 @@ function MarkdownRenderer({ content, sources, onSourceClick }: {
 
     if (raw.startsWith("> ")) {
       nodes.push(
-        <div key={`bq-${i}`} className="my-2 pl-3 py-0.5" style={{ borderLeft: "3px solid rgba(139,92,246,0.5)" }}>
+        <div key={`bq-${i}`} className="my-2 pl-3 py-0.5" style={{ borderLeft: "3px solid var(--primary)" }}>
           <span className="text-sm italic" style={{ color: "#a3a3a3" }}>{ic(raw.slice(2))}</span>
         </div>
       );
@@ -1533,7 +2455,7 @@ function MarkdownRenderer({ content, sources, onSourceClick }: {
       }
       const [head, ...body] = rows;
       nodes.push(
-        <div key={`tbl-${i}`} className="my-3 overflow-x-auto rounded-lg" style={{ border: "1px solid rgba(255,255,255,0.08)" }}>
+        <div key={`tbl-${i}`} className="table-scroll my-3" style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-card)" }}>
           <table className="w-full text-[12px]" style={{ borderCollapse: "collapse" }}>
             {head && <thead><tr style={{ background: "rgba(59,130,246,0.08)" }}>
               {head.map((c, ci) => <th key={ci} className="px-3 py-2 text-left font-semibold" style={{ color: "#93c5fd", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>{ic(c)}</th>)}
@@ -1561,6 +2483,7 @@ function MarkdownRenderer({ content, sources, onSourceClick }: {
 function ChatMessage({
   message,
   onSourceClick,
+  onOpenSource,
   activeSource,
   onFollowUp,
   onRegenerate,
@@ -1572,6 +2495,7 @@ function ChatMessage({
 }: {
   message: Message;
   onSourceClick: (source: Source) => void;
+  onOpenSource: (source: Source) => void;
   activeSource: string | null;
   onFollowUp?: (text: string) => void;
   onSuggestWebSearch?: () => void;
@@ -1626,11 +2550,14 @@ function ChatMessage({
       setSourcesExpanded(true);
     }
 
+    onOpenSource(src);
+
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     setTimeout(() => {
       const elementId = `source-${message.id}-${n}`;
       const el = document.getElementById(elementId);
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
         el.classList.add("source-card-highlight");
         setTimeout(() => {
           el.classList.remove("source-card-highlight");
@@ -1651,7 +2578,7 @@ function ChatMessage({
 
     if (isEditing) {
       return (
-        <div className="flex justify-end mb-6 msg-animate">
+        <div className="flex justify-end mb-6">
           <div className="max-w-[70%] w-full flex flex-col items-end gap-2">
             <textarea
               ref={editTextareaRef}
@@ -1683,7 +2610,7 @@ function ChatMessage({
                 disabled={!editValue.trim() || editValue.trim() === message.content.trim()}
                 className="px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors"
                 style={{
-                  background: (editValue.trim() && editValue.trim() !== message.content.trim()) ? "linear-gradient(135deg, #0A66C2 0%, #3B82F6 100%)" : "rgba(255,255,255,0.06)",
+                  background: (editValue.trim() && editValue.trim() !== message.content.trim()) ? "var(--primary)" : "rgba(255,255,255,0.06)",
                   color: (editValue.trim() && editValue.trim() !== message.content.trim()) ? "#fff" : "rgba(255,255,255,0.25)",
                   cursor: (editValue.trim() && editValue.trim() !== message.content.trim()) ? "pointer" : "not-allowed",
                 }}
@@ -1697,7 +2624,20 @@ function ChatMessage({
     }
 
     return (
-      <div className="flex flex-col items-end mb-6 msg-animate group/msg">
+      <div className="flex flex-col items-end mb-6 group/msg">
+        {message.images && message.images.length > 0 && (
+          <div className="max-w-[70%] mb-2 flex flex-col items-end gap-1">
+            <ChatImageStrip
+              images={message.images.map((img) => draftPreview(img, IMAGE_PREVIEW_MEMORY))}
+              removeLabel={S.removeImage}
+              attachedLabel={S.imageAttached}
+              missingPreviewLabel={S.imageAttachedReload}
+            />
+            {!message.images.some((img) => IMAGE_PREVIEW_MEMORY[img.id]) && (
+              <p className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>{S.imageAttachedReload}</p>
+            )}
+          </div>
+        )}
         <div
           className="selectable-text max-w-[70%] px-4 py-3 text-sm leading-relaxed"
           style={{ background: "#2C2C2E", borderRadius: "18px 18px 4px 18px", color: "#F5F5F7", overflowWrap: "anywhere", wordBreak: "break-word" }}
@@ -1707,11 +2647,11 @@ function ChatMessage({
         <div className="flex items-center gap-1.5 mt-1.5 mr-1 opacity-0 group-hover/msg:opacity-100 transition-opacity duration-200">
           <button
             onClick={() => copyText(message.content)}
-            title="Copy"
+            title={S.copyBtn} aria-label={S.copyBtn}
             className="w-7 h-7 rounded-full flex items-center justify-center transition-colors"
             style={{ background: "rgba(255,255,255,0.06)", color: "#86868B" }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.12)")}
-            onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
+           
+           
           >
             {copied ? <Check size={13} style={{ color: "#10b981" }} /> : <Copy size={13} />}
           </button>
@@ -1719,10 +2659,11 @@ function ChatMessage({
             <button
               onClick={startEdit}
               title={S.editPromptTitle}
-              className="w-7 h-7 rounded-full flex items-center justify-center transition-colors"
+              aria-label={S.editPromptAria}
+              className="ui-icon-btn w-7 h-7"
               style={{ background: "rgba(255,255,255,0.06)", color: "#86868B" }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.12)")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
+             
+             
             >
               <Pencil size={13} />
             </button>
@@ -1733,16 +2674,16 @@ function ChatMessage({
   }
 
   return (
-    <div className="flex gap-3 mb-8 msg-animate group/msg">
+    <div className="flex gap-3 mb-8 group/msg">
       <LogoIcon size={24} />
       <div className="flex-1 min-w-0">
-        <div className="selectable-text text-sm leading-[1.7] mb-3" style={{ color: "#F5F5F7" }}>
+        <div className="selectable-text text-sm leading-[1.7] mb-3" style={{ color: "var(--foreground)", minHeight: message.isStreaming ? "1.7em" : undefined }}>
           <MarkdownRenderer content={message.content} sources={message.sources} onSourceClick={handleCitationClick} />
         </div>
 
-        {message.confidence !== undefined && message.confidence !== null && message.confidence >= 0.55 && (
-          <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium mb-2.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)", color: "#86868B" }} title={S.sourceMatchHint}>
-            <span>◈ {Math.round(message.confidence * 100)}% {S.sourceMatch}</span>
+        {message.confidence !== undefined && message.confidence !== null && message.confidence >= 0.55 && !message.isStreaming && (
+          <div className="sources-enter inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-medium mb-2.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--muted-foreground)", borderRadius: "var(--radius-control)" }} title={S.sourceMatchHint}>
+            <span>{Math.round(message.confidence * 100)}% {S.sourceMatch}</span>
           </div>
         )}
 
@@ -1792,12 +2733,12 @@ function ChatMessage({
           </div>
         )}
 
-        {message.sources && message.sources.length > 0 && (() => {
+        {!message.isStreaming && message.sources && message.sources.length > 0 && (() => {
           const SHOW = 3;
           const visible = sourcesExpanded ? message.sources : message.sources.slice(0, SHOW);
           const hidden = message.sources.length - SHOW;
           return (
-            <div className="mt-3">
+            <div className="mt-3 sources-enter">
               <div className="flex flex-wrap gap-2">
                 {visible.map((src) => {
                   const n = sourceNumber(message.sources!, src);
@@ -1815,25 +2756,21 @@ function ChatMessage({
                 {!sourcesExpanded && hidden > 0 && (
                   <button
                     onClick={() => setSourcesExpanded(true)}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] transition-all"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] transition-opacity"
                     style={{ background: "rgba(28,28,30,0.9)", border: "1px solid rgba(255,255,255,0.07)", color: "#86868B" }}
-                    onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-                    onMouseLeave={(e) => (e.currentTarget.style.color = "#86868B")}
                   >
                     <ChevronDown size={10} />
-                    {hidden} more
+                    {S.moreSources(hidden)}
                   </button>
                 )}
                 {sourcesExpanded && hidden > 0 && (
                   <button
                     onClick={() => setSourcesExpanded(false)}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] transition-all"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] transition-opacity"
                     style={{ background: "rgba(28,28,30,0.9)", border: "1px solid rgba(255,255,255,0.07)", color: "#86868B" }}
-                    onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-                    onMouseLeave={(e) => (e.currentTarget.style.color = "#86868B")}
                   >
                     <ChevronDown size={10} style={{ transform: "rotate(180deg)" }} />
-                    collapse
+                    {S.collapseSources}
                   </button>
                 )}
               </div>
@@ -1845,7 +2782,7 @@ function ChatMessage({
           <div className="mt-3">
             <div className="flex items-center gap-1.5 mb-2">
               <Globe size={10} style={{ color: "#86868B" }} />
-              <span className="text-[11px]" style={{ color: "#86868B" }}>Nguồn từ web</span>
+              <span className="text-[11px]" style={{ color: "#86868B" }}>{S.webSourcesLabel}</span>
             </div>
             <div className="flex flex-wrap gap-2">
               {message.webSources.map((src, i) => (
@@ -1854,7 +2791,7 @@ function ChatMessage({
                   href={src.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] transition-all"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] transition-opacity"
                   style={{
                     background: "rgba(59,130,246,0.07)",
                     border: "1px solid rgba(59,130,246,0.2)",
@@ -1863,8 +2800,8 @@ function ChatMessage({
                     maxWidth: 200,
                   }}
                   title={src.title}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.15)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.07)")}
+                 
+                 
                 >
                   <Globe size={10} style={{ flexShrink: 0 }} />
                   <span className="truncate">{src.domain}</span>
@@ -1881,10 +2818,8 @@ function ChatMessage({
               <button
                 key={idx}
                 onClick={() => onFollowUp?.(f)}
-                className="px-3 py-1.5 rounded-full text-[11px] transition-all"
-                style={{ background: "rgba(139,92,246,0.10)", border: "1px solid rgba(139,92,246,0.28)", color: "#c4b5fd" }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(139,92,246,0.22)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(139,92,246,0.10)"; }}
+                className="px-3 py-1.5 rounded-full text-[11px] transition-opacity"
+                style={{ background: "rgba(59,130,246,0.10)", border: "1px solid rgba(59,130,246,0.28)", color: "var(--foreground)" }}
               >
                 {f}
               </button>
@@ -1900,8 +2835,8 @@ function ChatMessage({
             onClick={() => copyText(message.content)}
             className="flex items-center gap-1.5"
             style={{ color: "#86868B" }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#86868B")}
+           
+           
           >
             {copied ? <Check size={11} style={{ color: "#10b981" }} /> : <Copy size={11} />}
             <span className="text-[10px]">{copied ? S.copiedBtn : S.copyBtn}</span>
@@ -1912,8 +2847,6 @@ function ChatMessage({
                 onClick={() => onFeedback("up")}
                 title={S.feedbackGoodTitle}
                 style={{ color: message.feedback === "up" ? "#10b981" : "#86868B" }}
-                onMouseEnter={(e) => { if (message.feedback !== "up") e.currentTarget.style.color = "#d1d1d6"; }}
-                onMouseLeave={(e) => { if (message.feedback !== "up") e.currentTarget.style.color = "#86868B"; }}
               >
                 <ThumbsUp size={11} fill={message.feedback === "up" ? "#10b981" : "none"} />
               </button>
@@ -1921,8 +2854,6 @@ function ChatMessage({
                 onClick={() => onFeedback("down")}
                 title={S.feedbackBadTitle}
                 style={{ color: message.feedback === "down" ? "#f87171" : "#86868B" }}
-                onMouseEnter={(e) => { if (message.feedback !== "down") e.currentTarget.style.color = "#d1d1d6"; }}
-                onMouseLeave={(e) => { if (message.feedback !== "down") e.currentTarget.style.color = "#86868B"; }}
               >
                 <ThumbsDown size={11} fill={message.feedback === "down" ? "#f87171" : "none"} />
               </button>
@@ -1935,8 +2866,6 @@ function ChatMessage({
                 title={S.regenerateTitle}
                 className="flex items-center gap-1.5"
                 style={{ color: "#86868B" }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-                onMouseLeave={(e) => (e.currentTarget.style.color = "#86868B")}
               >
                 <RotateCcw size={11} />
                 <span className="text-[10px]">{S.regenerateBtn}</span>
@@ -1947,8 +2876,8 @@ function ChatMessage({
                   title={S.regenerateWithModelTitle}
                   className="ml-0.5 flex items-center"
                   style={{ color: modelPickerOpen ? "#d1d1d6" : "#86868B" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = modelPickerOpen ? "#d1d1d6" : "#86868B")}
+                 
+                 
                 >
                   <ChevronDown size={11} />
                 </button>
@@ -1959,16 +2888,14 @@ function ChatMessage({
                   style={{ minWidth: 200, maxHeight: 260, overflowY: "auto", background: "#1c1c1e", border: "1px solid rgba(255,255,255,0.1)", boxShadow: "0 8px 32px rgba(0,0,0,0.5)" }}
                 >
                   <div className="px-3 py-2" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-                    <p className="text-[9px] font-semibold tracking-wider uppercase" style={{ color: "rgba(134,134,139,0.5)" }}>{S.regenerateModelMenuHeader}</p>
+                    <p className="text-[9px] font-semibold tracking-wider uppercase" style={{ color: "var(--muted-foreground)" }}>{S.regenerateModelMenuHeader}</p>
                   </div>
                   {availableModels.map((m) => (
                     <button
                       key={m.id}
                       onClick={() => { setModelPickerOpen(false); onRegenerate(m.id); }}
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2 text-[11px] transition-colors text-left"
+                      className="ui-menu-item w-full flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-left"
                       style={{ color: "#c7c7cc" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <span className="truncate">{m.label}</span>
                       <span className="text-[9px] shrink-0" style={{ color: "rgba(134,134,139,0.6)" }}>{m.providerLabel}</span>
@@ -1984,121 +2911,23 @@ function ChatMessage({
   );
 }
 
-function RAGProcessing({ step, label, sources }: { step: string; label?: string; sources: string[] }) {
-  const [sourcesExpanded, setSourcesExpanded] = useState(false);
-  const [displayStep, setDisplayStep] = useState(step);
-  const [displayLabel, setDisplayLabel] = useState(label ?? "");
-  const [phase, setPhase] = useState<"active" | "done" | "exit">("active");
-
-  const LABELS: Record<string, string> = {
-    "web-search": "Researching online...",
-    embedding: "Embedding query...",
-    searching: "Searching knowledge base...",
-    filtering: "Evaluating relevance...",
-    generating: "Generating answer...",
+function RAGProcessing({ step, label, sources, uiLang }: { step: string; label?: string; sources: string[]; uiLang: Lang }) {
+  const S = UI_STRINGS[uiLang];
+  const fallback: Record<string, string> = {
+    "web-search": S.stepWebSearch(""),
+    embedding: S.stepEmbedding(""),
+    searching: S.stepSearching(""),
+    filtering: S.stepFiltering,
+    generating: S.stepGenerating,
   };
-
-  useEffect(() => {
-    if (step === displayStep) return;
-    setPhase("done");
-    const t1 = setTimeout(() => setPhase("exit"), 280);
-    const t2 = setTimeout(() => {
-      setDisplayStep(step);
-      setDisplayLabel(label ?? "");
-      setPhase("active");
-    }, 460);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
-  }, [step, label]);
-
-  const isDone = phase === "done";
-  const isExit = phase === "exit";
-  const visibleSources = sourcesExpanded ? sources : sources.slice(0, 3);
-
   return (
-    <div className="flex gap-4 mb-8 items-start">
-      <svg style={{ position: "absolute", width: 0, height: 0, pointerEvents: "none" }} aria-hidden="true">
-        <defs>
-          <filter id="gooey-filter">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="6" result="blur" />
-            <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9" result="goo" />
-            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-          </filter>
-        </defs>
-      </svg>
-
-      <div className="relative w-12 h-12 shrink-0 flex items-center justify-center overflow-visible mt-0.5">
-        <div className="slime-stage scale-[0.48] origin-center">
-          <div className="core-glow-aura"></div>
-          <div className="blobs-wrapper">
-            <div className="blob blob-core"></div>
-            <div className="blob sat sat-1"></div>
-            <div className="blob sat sat-2"></div>
-            <div className="blob sat sat-3"></div>
-            <div className="blob sat sat-4"></div>
-            <div className="blob sat sat-5"></div>
-          </div>
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-1.5 pt-1.5">
-        <div
-          className="flex items-center gap-2"
-          style={{
-            opacity: isExit ? 0 : 1,
-            transform: isExit ? "translateY(-3px)" : "translateY(0)",
-            transition: "opacity 0.18s ease, transform 0.18s ease",
-          }}
-        >
-          {isDone || isExit ? (
-            <CheckCircle size={13} style={{ color: "#10b981", flexShrink: 0 }} />
-          ) : (
-            <div className="w-2.5 h-2.5 rounded-full bg-[#00e1fd] animate-pulse shrink-0" />
-          )}
-          <span
-            className="text-[13px]"
-            style={{
-              color: isDone || isExit ? "#10b981" : "#86868b",
-              transition: "color 0.15s ease",
-            }}
-          >
-            {displayLabel || LABELS[displayStep] || displayStep}
-          </span>
-        </div>
-        
-        {sources.length > 0 && (
-          <div className="flex flex-col gap-1 ml-5 mt-1.5 transition-all duration-300">
-            {visibleSources.map((f, i) => {
-              const isWeb = /^[a-z0-9\-]+\.[a-z]{2,}$/i.test(f) && !f.includes(" ");
-              return (
-                <div key={i} className="flex items-center gap-1.5 step-item-enter">
-                  {isWeb
-                    ? <Globe size={10} style={{ color: "#3b82f6" }} />
-                    : <FileText size={10} style={{ color: "#3b82f6" }} />
-                  }
-                  <span className="text-[11px]" style={{ color: "#93c5fd" }}>
-                    {isWeb ? f : `Reading ${f}`}
-                  </span>
-                </div>
-              );
-            })}
-
-            {sources.length > 3 && (
-              <button
-                onClick={() => setSourcesExpanded(!sourcesExpanded)}
-                className="flex items-center gap-1 mt-1 text-[10px] hover:text-[#93c5fd] transition-colors self-start cursor-pointer"
-                style={{ color: "#86868b" }}
-              >
-                {sourcesExpanded ? (
-                  <>Collapse <ChevronUp size={10} /></>
-                ) : (
-                  <>+ {sources.length - 3} more <ChevronDown size={10} /></>
-                )}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+    <WaitingIndicator
+      stepLabel={label || fallback[step] || step}
+      sources={sources}
+      readingLabel={S.readingFile}
+      moreLabel={S.moreSources}
+      collapseLabel={S.collapseSources}
+    />
   );
 }
 
@@ -2109,7 +2938,8 @@ function useTypewriter(phrases: string[], speed = 60, pause = 3200) {
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    const current = phrases[phraseIdx];
+    const current = phrases[phraseIdx] || "";
+    if (!current) return;
     if (!deleting) {
       if (charIdx < current.length) {
         const t = setTimeout(() => setCharIdx((c) => c + 1), speed);
@@ -2140,22 +2970,9 @@ const _SOURCE_SENSITIVITY_BADGE: Record<string, { label: string; color: string; 
   secret: { label: "Secret", color: "#f87171", bg: "rgba(239,68,68,0.15)" },
 };
 
-const _NOTE_STRINGS: Record<Lang, { heading: string; loading: string; error: string }> = {
-  vi: { heading: "Ghi chú tóm tắt", loading: "Đang tóm tắt tài liệu…", error: "Không thể tạo tóm tắt lúc này." },
-  en: { heading: "Summary note", loading: "Summarizing document…", error: "Couldn't generate a summary right now." },
-  zh: { heading: "摘要笔记", loading: "正在总结文档…", error: "暂时无法生成摘要。" },
-  ja: { heading: "要約ノート", loading: "ドキュメントを要約中…", error: "現在要約を生成できません。" },
-};
 
 function SourcePanel({ source, uiLang = "vi", onClose, onOpenDoc, onViewInApp }: { source: Source; uiLang?: Lang; onClose: () => void; onOpenDoc?: (title: string) => void; onViewInApp?: (doc: { document_id: string; source: string; openAtPage?: number }) => void }) {
-  const [copied, setCopied] = useState(false);
   const [note, setNote] = useState<{ kind: "loading" | "ready" | "error"; text?: string }>({ kind: "loading" });
-  const copyExcerpt = () => {
-    navigator.clipboard.writeText(source.excerpt || "").then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  };
   useEffect(() => {
     if (!source.documentId) { setNote({ kind: "error" }); return; }
     let cancelled = false;
@@ -2172,263 +2989,118 @@ function SourcePanel({ source, uiLang = "vi", onClose, onOpenDoc, onViewInApp }:
       .catch(() => { if (!cancelled) setNote({ kind: "error" }); });
     return () => { cancelled = true; };
   }, [source.documentId, uiLang]);
-  const NS = _NOTE_STRINGS[uiLang] || _NOTE_STRINGS.vi;
+  const S = UI_STRINGS[uiLang];
+  const NS = { heading: S.summaryHeading, loading: S.summaryLoading, error: S.summaryError };
+  const badge = source.sensitivity && source.sensitivity !== "internal" && _SOURCE_SENSITIVITY_BADGE[source.sensitivity]
+    ? {
+        ..._SOURCE_SENSITIVITY_BADGE[source.sensitivity],
+        label: source.sensitivity === "public" ? S.sensitivityPublic : source.sensitivity === "confidential" ? S.sensitivityConfidential : S.sensitivitySecret,
+      }
+    : source.sensitivity === "internal"
+      ? { label: S.sensitivityInternal, color: "#93c5fd", bg: "rgba(59,130,246,0.12)" }
+      : null;
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-stretch justify-end"
-      style={{ backdropFilter: "blur(8px)", background: "rgba(0,0,0,0.5)" }}
-      onClick={onClose}
-    >
-      <div
-        className="w-[480px] h-full flex flex-col overflow-hidden animate-slide-in"
-        style={{
-          background: "#1C1C1E",
-          borderLeft: "1px solid rgba(255,255,255,0.08)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Panel header */}
-        <div
-          className="flex items-center justify-between px-6 py-4 shrink-0"
-          style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}
-        >
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-7 h-7 rounded-lg flex items-center justify-center"
-              style={{ background: "rgba(59,130,246,0.12)", border: "1px solid rgba(59,130,246,0.2)" }}
-            >
-              <SourceIcon type={source.type} />
-            </div>
-            <div>
-              <p className="text-[13px] font-medium truncate max-w-[300px]" style={{ color: "#F5F5F7" }}>
-                {source.title}
-              </p>
-              <p className="text-[11px] flex items-center gap-1.5" style={{ color: "#86868B" }}>
-                {source.page ? `Page ${source.page}` : ""}
-                {source.sensitivity && _SOURCE_SENSITIVITY_BADGE[source.sensitivity] && (
-                  <span
-                    className="text-[9px] font-medium px-1.5 py-0.5 rounded"
-                    style={{ color: _SOURCE_SENSITIVITY_BADGE[source.sensitivity].color, background: _SOURCE_SENSITIVITY_BADGE[source.sensitivity].bg }}
-                  >
-                    {_SOURCE_SENSITIVITY_BADGE[source.sensitivity].label}
-                  </span>
-                )}
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors duration-150"
-            style={{ color: "#86868B" }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
-            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-          >
-            <X size={14} />
-          </button>
-        </div>
-
-        {/* Confidence bar */}
-        <div className="px-6 py-3 shrink-0" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[11px]" style={{ color: "#86868B" }} title={UI_STRINGS[uiLang].sourceMatchHint}>{UI_STRINGS[uiLang].sourceMatchBar}</span>
-            <span className="text-[11px] font-medium" style={{ color: matchColor(source.confidence) }}>
-              {source.confidence}%
-            </span>
-          </div>
-          <div className="h-1 rounded-full" style={{ background: "rgba(255,255,255,0.06)" }}>
-            <div
-              className="h-1 rounded-full transition-all duration-500"
-              style={{
-                width: `${source.confidence}%`,
-                background: matchColor(source.confidence),
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Excerpt */}
-        <div className="flex-1 overflow-y-auto scrollbar-thin px-6 py-5">
-          <p className="text-[11px] font-medium uppercase tracking-widest mb-3" style={{ color: "#86868B" }}>
-            Retrieved Excerpt
-          </p>
-          <div
-            className="selectable-text rounded-xl p-4 text-sm leading-relaxed"
-            style={{
-              background: "rgba(255,255,255,0.03)",
-              border: "1px solid rgba(255,255,255,0.06)",
-              color: "#d1d1d6",
-              fontFamily: "'JetBrains Mono', monospace",
-              fontSize: "12.5px",
-              lineHeight: "1.75",
-            }}
-          >
-            {source.excerpt}
-          </div>
-
-          <div className="mt-6 flex gap-2">
-            <button
-              onClick={() => {
-                if (source.documentId && onViewInApp) {
-                  // Reuse the same in-app viewer as the KB Browser's "View" button
-                  // (renders PDF/image inline, docx/xlsx via mammoth/xlsx) instead of
-                  // opening a raw blob in a new tab — which forces a download prompt
-                  // for docx/xlsx since browsers can't render those natively.
-                  onViewInApp({ document_id: source.documentId, source: source.filename || source.title, openAtPage: source.page });
-                  onClose();
-                } else {
-                  onOpenDoc?.(source.title);
-                  onClose();
-                }
-              }}
-              className="flex-1 py-2.5 rounded-xl text-xs font-medium transition-all duration-200"
-              style={{
-                background: "rgba(59,130,246,0.12)",
-                border: "1px solid rgba(59,130,246,0.2)",
-                color: "#93c5fd",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.2)")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.12)")}
-            >
-              Open Full Document
-            </button>
-            <button
-              onClick={copyExcerpt}
-              className="px-4 py-2.5 rounded-xl text-xs font-medium transition-all duration-200 flex items-center gap-1.5"
-              style={{
-                background: copied ? "rgba(16,185,129,0.12)" : "rgba(255,255,255,0.04)",
-                border: `1px solid ${copied ? "rgba(16,185,129,0.25)" : "rgba(255,255,255,0.08)"}`,
-                color: copied ? "#10b981" : "#86868B",
-              }}
-              onMouseEnter={(e) => { if (!copied) e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
-              onMouseLeave={(e) => { if (!copied) e.currentTarget.style.background = "rgba(255,255,255,0.04)"; }}
-            >
-              {copied ? <><Check size={11} />Copied</> : <><Copy size={11} />Copy</>}
-            </button>
-          </div>
-
-          {/* AI summary note — NotebookLM-style detailed note for the full source document */}
-          <div className="mt-6">
-            <p className="text-[11px] font-medium uppercase tracking-widest mb-3" style={{ color: "#86868B" }}>
-              {NS.heading}
-            </p>
-            <div
-              className="rounded-xl p-4 text-sm leading-relaxed"
-              style={{
-                background: "rgba(245,197,66,0.05)",
-                border: "1px solid rgba(245,197,66,0.15)",
-                color: "#e8dcc0",
-              }}
-            >
-              {note.kind === "loading" ? (
-                <span className="flex items-center gap-2 text-[12.5px]" style={{ color: "#86868B" }}>
-                  <RefreshCw size={12} className="animate-spin" />{NS.loading}
-                </span>
-              ) : note.kind === "error" ? (
-                <span className="text-[12.5px]" style={{ color: "#86868B" }}>{NS.error}</span>
-              ) : (
-                <div className="selectable-text text-[12.5px]"><MarkdownRenderer content={note.text} onSourceClick={() => {}} /></div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+    <SourceDrawer
+      source={source}
+      labels={{
+        close: S.closePanel,
+        page: S.pageLabel,
+        matchBar: S.sourceMatchBar,
+        matchHint: S.sourceMatchHint,
+        excerpt: S.retrievedExcerpt,
+        openFull: S.openFullDocument,
+        copy: S.copyExcerpt,
+        copied: S.copiedExcerpt,
+        summaryHeading: NS.heading,
+        summaryLoading: NS.loading,
+        summaryError: NS.error,
+      }}
+      icon={<SourceIcon type={source.type} />}
+      matchColor={matchColor}
+      sensitivityBadge={badge}
+      note={note}
+      onClose={onClose}
+      onOpenDoc={onOpenDoc}
+      onViewInApp={onViewInApp}
+      renderNote={(content) => <MarkdownRenderer content={content} onSourceClick={() => {}} />}
+    />
   );
 }
 
-const TYPEWRITER_PHRASES = [
-  "Search your documents...",
-  "Hỏi tôi bất cứ điều gì về tài liệu của bạn...",
-  "What's in that PDF?",
-  "Tóm tắt tài liệu, trích dẫn nguồn...",
-  "Ask me anything...",
-  "ドキュメントについて何でも聞いてください...",
-  "Ciel sẵn sàng giúp bạn.",
-  "Find answers across all your files...",
-  "Khám phá kho tài liệu nội bộ...",
-  "What would you like to know today?",
-  "Ciel đây, bạn cần tôi giúp gì?",
-];
-
-function TypewriterSubtitle() {
-  const text = useTypewriter(TYPEWRITER_PHRASES);
+function TypewriterSubtitle({ uiLang }: { uiLang: Lang }) {
+  const reduced = usePrefersReducedMotion();
+  const phrases = UI_STRINGS[uiLang].typewriterPhrases as unknown as string[];
+  const text = useTypewriter(reduced ? [UI_STRINGS[uiLang].emptyStateTitle] : phrases);
   return (
     <p
       className="font-semibold tracking-tight text-center select-none"
       style={{
-        fontSize: "1.75rem",
+        fontSize: "1.5rem",
         lineHeight: 1.3,
         minHeight: "1.4em",
         textAlign: "center",
-        background: "linear-gradient(135deg, #f5f5f7 0%, #93c5fd 55%, #8b5cf6 100%)",
-        WebkitBackgroundClip: "text",
-        backgroundClip: "text",
-        WebkitTextFillColor: "transparent",
-        color: "transparent",
+        color: "var(--foreground)",
       }}
     >
-      {text}
-      <span
-        className="inline-block w-[3px] ml-1 align-middle animate-pulse"
-        style={{ height: "0.95em", background: "#8b5cf6", WebkitTextFillColor: "initial" }}
-      />
+      {reduced ? UI_STRINGS[uiLang].emptyStateTitle : text}
+      {!reduced && (
+        <span
+          className="inline-block w-[2px] ml-1 align-middle"
+          style={{ height: "0.95em", background: "var(--primary)" }}
+        />
+      )}
     </p>
   );
 }
 
-function EmptyState({ onSuggestion, suggestions, loadingSuggestions }: {
+function EmptyState({ onSuggestion, suggestions, loadingSuggestions, uiLang }: {
   onSuggestion: (text: string) => void;
   suggestions: Suggestion[];
   loadingSuggestions: boolean;
+  uiLang: Lang;
 }) {
+  const S = UI_STRINGS[uiLang];
   return (
     <div className="min-h-full flex flex-col items-center justify-center gap-8 px-6 pt-6 pb-14">
       <div className="w-full max-w-2xl flex items-center justify-center" style={{ minHeight: 64 }}>
-        <TypewriterSubtitle />
+        <TypewriterSubtitle uiLang={uiLang} />
       </div>
 
-      {/* Suggestion cards */}
-      <div className="grid grid-cols-2 gap-3 w-full max-w-xl">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-xl">
         {loadingSuggestions
           ? [...Array(4)].map((_, i) => (
-              <div key={i} className="flex flex-col gap-3 p-4 rounded-2xl animate-pulse" style={{ background: "rgba(28,28,30,0.7)", border: "1px solid rgba(255,255,255,0.07)" }}>
-                <div className="w-7 h-7 rounded-lg" style={{ background: "rgba(59,130,246,0.12)" }} />
-                <div className="h-2.5 w-3/4 rounded-full" style={{ background: "rgba(255,255,255,0.10)" }} />
-                <div className="h-2 w-1/2 rounded-full" style={{ background: "rgba(255,255,255,0.06)" }} />
+              <div key={i} className="flex flex-col gap-3 p-4" style={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: "var(--radius-card)" }}>
+                <div className="w-7 h-7" style={{ background: "rgba(59,130,246,0.12)", borderRadius: "var(--radius-control)" }} />
+                <div className="h-2.5 w-3/4" style={{ background: "rgba(255,255,255,0.10)", borderRadius: "var(--radius-control)" }} />
+                <div className="h-2 w-1/2" style={{ background: "rgba(255,255,255,0.06)", borderRadius: "var(--radius-control)" }} />
               </div>
             ))
+          : suggestions.length === 0
+            ? (
+              <p className="col-span-full text-center text-[13px]" style={{ color: "var(--muted-foreground)" }}>{S.emptyKbHint}</p>
+            )
           : suggestions.map((s, i) => {
               const Icon = SUGGESTION_ICONS[i % SUGGESTION_ICONS.length];
               return (
                 <button
                   key={i}
                   onClick={() => onSuggestion(s.title)}
-                  className="group flex flex-col gap-2 p-4 rounded-2xl text-left transition-all duration-250"
+                  className="ui-row group flex flex-col gap-2 p-4 text-left"
                   style={{
-                    background: "rgba(28,28,30,0.7)",
-                    border: "1px solid rgba(255,255,255,0.07)",
-                    backdropFilter: "blur(12px)",
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = "rgba(28,28,30,0.95)";
-                    e.currentTarget.style.borderColor = "rgba(59,130,246,0.25)";
-                    e.currentTarget.style.boxShadow = "0 0 20px rgba(59,130,246,0.07)";
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = "rgba(28,28,30,0.7)";
-                    e.currentTarget.style.borderColor = "rgba(255,255,255,0.07)";
-                    e.currentTarget.style.boxShadow = "none";
+                    background: "var(--card)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-card)",
                   }}
                 >
                   <div
-                    className="w-7 h-7 rounded-lg flex items-center justify-center"
-                    style={{ background: "rgba(59,130,246,0.1)", color: "#3B82F6" }}
+                    className="w-7 h-7 flex items-center justify-center"
+                    style={{ background: "rgba(59,130,246,0.1)", color: "var(--primary)", borderRadius: "var(--radius-control)" }}
                   >
                     <Icon size={14} />
                   </div>
                   <div>
-                    <p className="text-[13px] font-medium" style={{ color: "#F5F5F7" }}>{s.title}</p>
-                    <p className="text-[11px] mt-0.5" style={{ color: "#86868B" }}>{s.subtitle}</p>
+                    <p className="text-[13px] font-medium" style={{ color: "var(--foreground)" }}>{s.title}</p>
+                    <p className="text-[11px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>{s.subtitle}</p>
                   </div>
                 </button>
               );
@@ -2438,14 +3110,17 @@ function EmptyState({ onSuggestion, suggestions, loadingSuggestions }: {
   );
 }
 
-const STATUS_LABEL: Record<UploadJob["status"], string> = {
-  queued: "Queued",
-  extracting: "Extracting text...",
-  chunking: "Chunking...",
-  embedding: "Embedding...",
-  completed: "Ready",
-  failed: "Failed",
-};
+function jobStatusLabel(status: UploadJob["status"], S: typeof UI_STRINGS.vi): string {
+  const map: Record<UploadJob["status"], string> = {
+    queued: S.jobQueued,
+    extracting: S.jobExtracting,
+    chunking: S.jobChunking,
+    embedding: S.jobEmbedding,
+    completed: S.jobCompleted,
+    failed: S.jobFailed,
+  };
+  return map[status];
+}
 
 function SyncPanel({ onUploaded, onToast, targetCollection = "default", collections = [], lang = "vi" }: {
   onUploaded: (job: UploadJob) => void;
@@ -2486,20 +3161,20 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
       form.append("collection", collection);
       form.append("sensitivity", sensitivity);
       if (force) form.append("force", "true");
-      onToast(`Uploading "${file.name}"...`, "info");
+      onToast(UI_STRINGS[lang].uploadingShort(file.name), "info");
       try {
         const res = await fetch("/ingest/upload", { method: "POST", body: form });
         if (res.status === 409) {
           const body = await res.json().catch(() => ({}));
           duplicates.push({ file, existingName: body?.detail?.filename || file.name });
-          onToast(`"${file.name}" đã tồn tại trong thư mục này — bỏ qua`, "info");
+          onToast(UI_STRINGS[lang].duplicateSkipped(file.name), "info");
           continue;
         }
-        if (!res.ok) { onToast(`Failed: "${file.name}"`, "error"); continue; }
+        if (!res.ok) { onToast(UI_STRINGS[lang].uploadFailedShort(file.name), "error"); continue; }
         const data = await res.json();
         onUploaded({ jobId: data.job_id, filename: file.name, status: "queued" });
         setSyncProgress((p) => ({ ...p, done: p.done + 1 }));
-      } catch { onToast(`Failed: "${file.name}"`, "error"); }
+      } catch { onToast(UI_STRINGS[lang].uploadFailedShort(file.name), "error"); }
     }
     if (duplicates.length > 0) {
       setDuplicateQueue({
@@ -2582,7 +3257,7 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
         onChange={(e) => handleExistingUpload(e.target.files)} />
 
       {targetCollection !== "default" && (
-        <p className="text-[10px] px-1 pb-0.5" style={{ color: "rgba(134,134,139,0.5)" }}>
+        <p className="text-[10px] px-1 pb-0.5" style={{ color: "var(--muted-foreground)" }}>
           → <span style={{ color: "#93c5fd" }}>{targetCollection}</span>
         </p>
       )}
@@ -2604,10 +3279,10 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
 
       <button
         onClick={() => fileInputRef.current?.click()}
-        className="flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] font-medium transition-all duration-200"
+        className="flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] font-medium transition-opacity duration-200"
         style={{ border: "1px dashed rgba(255,255,255,0.1)", color: "#86868B" }}
-        onMouseEnter={(e) => { e.currentTarget.style.borderColor = "rgba(59,130,246,0.4)"; e.currentTarget.style.color = "#d1d1d6"; }}
-        onMouseLeave={(e) => { e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = "#86868B"; }}
+       
+       
       >
         <Upload size={12} />
         {T.uploadFiles}
@@ -2617,7 +3292,7 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
         <button
           onMouseDown={() => { if (!syncing) setSyncMenu((m) => (m ? null : "choose")); }}
           disabled={syncing}
-          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] font-medium transition-all duration-200"
+          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] font-medium transition-opacity duration-200"
           style={{
             border: "1px solid rgba(59,130,246,0.25)",
             color: syncing ? "#86868B" : "#93c5fd",
@@ -2638,8 +3313,8 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
               onMouseDown={(e) => { e.stopPropagation(); setSyncMenu("existing"); setExistingTarget(""); }}
               className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left text-[11px] transition-colors"
               style={{ color: "#c7c7cc" }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+             
+             
             >
               <FolderOpen size={12} style={{ color: "#93c5fd" }} />
               {T.addToExisting}
@@ -2649,8 +3324,8 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
               onMouseDown={(e) => { e.stopPropagation(); setSyncMenu(null); setTimeout(() => folderInputRef.current?.click(), 0); }}
               className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left text-[11px] transition-colors"
               style={{ color: "#c7c7cc" }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+             
+             
             >
               <Plus size={12} style={{ color: "#86efac" }} />
               {T.createNewFolder}
@@ -2663,22 +3338,20 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
             style={{ background: "#1c1c1e", border: "1px solid rgba(255,255,255,0.1)", zIndex: 60, boxShadow: "0 8px 32px rgba(0,0,0,0.5)" }}>
             <div className="flex items-center justify-between mb-1.5 px-1">
               <p className="text-[10px]" style={{ color: "rgba(134,134,139,0.7)" }}>{T.selectTargetFolder}</p>
-              <button onMouseDown={() => setSyncMenu("choose")} className="text-[10px]" style={{ color: "rgba(134,134,139,0.5)" }}>{T.back}</button>
+              <button onMouseDown={() => setSyncMenu("choose")} className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>{T.back}</button>
             </div>
             <div className="flex flex-col gap-0.5 max-h-36 overflow-y-auto scrollbar-thin mb-2">
               {otherCollections.length === 0
-                ? <p className="text-[10px] px-2 py-1" style={{ color: "rgba(134,134,139,0.4)" }}>{T.noFoldersYet}</p>
+                ? <p className="text-[10px] px-2 py-1" style={{ color: "var(--muted-foreground)" }}>{T.noFoldersYet}</p>
                 : otherCollections.map((c) => (
                   <button
                     key={c.name}
                     onMouseDown={() => setExistingTarget(c.name)}
                     className="flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] text-left transition-colors"
                     style={{ background: existingTarget === c.name ? "rgba(59,130,246,0.2)" : "transparent", color: existingTarget === c.name ? "#93c5fd" : "#c7c7cc" }}
-                    onMouseEnter={(e) => { if (existingTarget !== c.name) e.currentTarget.style.background = "rgba(255,255,255,0.04)"; }}
-                    onMouseLeave={(e) => { if (existingTarget !== c.name) e.currentTarget.style.background = "transparent"; }}
                   >
                     <span className="flex items-center gap-1.5"><FolderOpen size={10} />{c.name}</span>
-                    <span style={{ color: "rgba(134,134,139,0.5)", fontSize: 9 }}>{c.doc_count} docs</span>
+                    <span style={{ color: "var(--muted-foreground)", fontSize: 9 }}>{S.kbDocs(c.doc_count)}</span>
                   </button>
                 ))
               }
@@ -2686,7 +3359,7 @@ function SyncPanel({ onUploaded, onToast, targetCollection = "default", collecti
             <button
               disabled={!existingTarget}
               onMouseDown={() => existingUploadRef.current?.click()}
-              className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-all"
+              className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-opacity"
               style={{
                 background: existingTarget ? "rgba(59,130,246,0.25)" : "rgba(255,255,255,0.04)",
                 color: existingTarget ? "#93c5fd" : "rgba(134,134,139,0.4)",
@@ -2823,7 +3496,8 @@ const STATUS_FALLBACK_PCT: Record<UploadJob["status"], number> = {
   queued: 0, extracting: 10, chunking: 55, embedding: 65, completed: 100, failed: 100,
 };
 
-function JobBadge({ job, onCancel }: { job: UploadJob; onCancel?: () => void }) {
+function JobBadge({ job, onCancel, uiLang }: { job: UploadJob; onCancel?: () => void; uiLang: Lang }) {
+  const S = UI_STRINGS[uiLang];
   const pct = job.progress ?? STATUS_FALLBACK_PCT[job.status];
   const isRunning = !["completed", "failed"].includes(job.status);
   const isStuck = isRunning && !!job.progressAt && (Date.now() - job.progressAt > 2 * 60 * 1000);
@@ -2851,29 +3525,29 @@ function JobBadge({ job, onCancel }: { job: UploadJob; onCancel?: () => void }) 
         </div>
         <div className="h-[3px] rounded-full w-full" style={{ background: "rgba(255,255,255,0.07)" }}>
           <div
-            className="h-[3px] rounded-full transition-all duration-500"
+            className="h-[3px] rounded-full transition-opacity duration-500"
             style={{
               width: `${pct}%`,
               background: job.status === "failed"
                 ? "#ef4444"
                 : isStuck
                 ? "#f59e0b"
-                : `linear-gradient(90deg, #2563EB, ${job.status === "completed" ? "#10b981" : "#3B82F6"})`,
+                : job.status === "completed" ? "#10b981" : "var(--primary)",
             }}
           />
         </div>
         <p className="text-[10px] mt-0.5" style={{ color: isStuck ? "#f59e0b" : "rgba(134,134,139,0.6)" }}>
-          {isStuck ? "Stuck? Try cancelling" : STATUS_LABEL[job.status]}
+          {isStuck ? S.jobStuck : jobStatusLabel(job.status, S)}
         </p>
       </div>
       {isRunning && onCancel && (
         <button
           onClick={onCancel}
-          title="Cancel"
+          title={S.cancelJob} aria-label={S.cancelJob}
           className="shrink-0 rounded p-0.5 transition-colors"
-          style={{ color: "rgba(134,134,139,0.5)" }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = "#ef4444")}
-          onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(134,134,139,0.5)")}
+          style={{ color: "var(--muted-foreground)" }}
+         
+         
         >
           <X size={11} />
         </button>
@@ -2882,32 +3556,29 @@ function JobBadge({ job, onCancel }: { job: UploadJob; onCancel?: () => void }) 
   );
 }
 
-function ToastContainer({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: string) => void }) {
+function ToastContainer({ toasts, onDismiss, uiLang }: { toasts: Toast[]; onDismiss: (id: string) => void; uiLang: Lang }) {
+  const S = UI_STRINGS[uiLang];
   return (
     <div className="fixed bottom-6 right-6 z-[100] flex flex-col gap-2 pointer-events-none">
       {toasts.map((t) => (
         <div
           key={t.id}
-          className="animate-toast-in flex items-center gap-2.5 px-4 py-3 rounded-2xl pointer-events-auto"
+          className="animate-toast-in flex items-center gap-2.5 px-4 py-3 pointer-events-auto"
           style={{
-            background: t.type === "success" ? "rgba(16,185,129,0.12)" : t.type === "error" ? "rgba(239,68,68,0.12)" : "rgba(59,130,246,0.12)",
+            background: "var(--card)",
             border: `1px solid ${t.type === "success" ? "rgba(16,185,129,0.35)" : t.type === "error" ? "rgba(239,68,68,0.35)" : "rgba(59,130,246,0.35)"}`,
-            backdropFilter: "blur(16px)",
-            boxShadow: "0 4px 24px rgba(0,0,0,0.35)",
+            borderRadius: "var(--radius-card)",
           }}
         >
           {t.type === "success"
             ? <CheckCircle size={14} style={{ color: "#10b981", flexShrink: 0 }} />
             : t.type === "error"
             ? <AlertCircle size={14} style={{ color: "#ef4444", flexShrink: 0 }} />
-            : <Loader size={14} className="animate-spin shrink-0" style={{ color: "#93c5fd" }} />}
-          <span className="text-[12px] font-medium" style={{ color: t.type === "success" ? "#10b981" : t.type === "error" ? "#ef4444" : "#93c5fd" }}>
+            : <Loader size={14} className="animate-spin shrink-0" style={{ color: "var(--primary)" }} />}
+          <span className="text-[12px] font-medium" style={{ color: "var(--foreground)" }}>
             {t.msg}
           </span>
-          <button onClick={() => onDismiss(t.id)} className="ml-2 shrink-0" style={{ color: "rgba(255,255,255,0.25)" }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "rgba(255,255,255,0.6)")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(255,255,255,0.25)")}
-          >
+          <button type="button" onClick={() => onDismiss(t.id)} aria-label={S.closePanel} className="ui-icon-btn ml-2 shrink-0 w-6 h-6">
             <X size={11} />
           </button>
         </div>
@@ -3087,7 +3758,7 @@ function ScopePicker({ scope, collections, onChange }: {
     <div className="relative" data-scope-picker="">
       <button
         onClick={() => setOpen(o => !o)}
-        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all"
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-opacity"
         style={{
           border: `1px solid ${scope.type === "selected" ? "rgba(59,130,246,0.4)" : "rgba(255,255,255,0.1)"}`,
           color: scope.type === "selected" ? "#93c5fd" : "rgba(134,134,139,0.7)",
@@ -3113,14 +3784,14 @@ function ScopePicker({ scope, collections, onChange }: {
               color: scope.type === "all" ? "#93c5fd" : "#c7c7cc",
               borderBottom: "1px solid rgba(255,255,255,0.06)",
             }}
-            onMouseEnter={(e) => { if (scope.type !== "all") e.currentTarget.style.background = "rgba(255,255,255,0.04)"; }}
-            onMouseLeave={(e) => { if (scope.type !== "all") e.currentTarget.style.background = "transparent"; }}
+           
+           
           >
             <span className="flex items-center gap-2 font-medium">
               {scope.type === "all" && <span style={{ color: "#93c5fd" }}>✓</span>}
               All files
             </span>
-            <span className="text-[10px]" style={{ color: "rgba(134,134,139,0.5)" }}>{total}</span>
+            <span className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>{total}</span>
           </button>
 
           {collections.map(col => {
@@ -3134,8 +3805,6 @@ function ScopePicker({ scope, collections, onChange }: {
                   background: isSelected ? "rgba(59,130,246,0.1)" : "transparent",
                   color: isSelected ? "#93c5fd" : "#c7c7cc",
                 }}
-                onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = "rgba(255,255,255,0.04)"; }}
-                onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.background = "transparent"; }}
               >
                 <span className="flex items-center gap-2">
                   <span className="w-3 h-3 rounded flex items-center justify-center text-[9px]"
@@ -3145,7 +3814,7 @@ function ScopePicker({ scope, collections, onChange }: {
                   <FolderOpen size={11} style={{ opacity: 0.6 }} />
                   {col.name}
                 </span>
-                <span className="text-[10px]" style={{ color: "rgba(134,134,139,0.5)" }}>{col.doc_count}</span>
+                <span className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>{col.doc_count}</span>
               </button>
             );
           })}
@@ -3183,7 +3852,7 @@ function ContextBar({
   }, [open]);
 
   // Collections named "Parent/Child" are grouped under a virtual parent here too,
-  // matching the sidebar/KB browser — otherwise this dropdown lists them flat and
+  // matching the sidebar/KB browser, otherwise this dropdown lists them flat and
   // ungrouped next to unrelated top-level folders.
   const groupedCollections = useMemo(() => {
     type Entry =
@@ -3212,10 +3881,10 @@ function ContextBar({
 
   const selectedNames = scope.type === "selected" ? scope.collections : [];
   const label = scope.type === "all"
-    ? `All folders · ${totalDocs}`
+    ? `${S.allFolders} · ${totalDocs}`
     : selectedNames.length === 1
       ? `${selectedNames[0]} · ${collections.find(c => c.name === selectedNames[0])?.doc_count ?? 0}`
-      : `${selectedNames.length} folders selected`;
+      : S.foldersSelected(selectedNames.length);
 
   const toggle = (name: string) => {
     const cur = scope.type === "selected" ? scope.collections : [];
@@ -3224,11 +3893,11 @@ function ContextBar({
   };
 
   return (
-    <div className="flex items-center gap-2 pb-2">
+    <div className="flex flex-wrap items-center gap-2 pb-2">
       <div className="relative" ref={ref}>
         <button
           onClick={() => setOpen((o) => !o)}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-opacity"
           style={{
             background: scope.type === "all" ? "rgba(255,255,255,0.05)" : "rgba(59,130,246,0.12)",
             border: `1px solid ${scope.type === "all" ? "rgba(255,255,255,0.1)" : "rgba(59,130,246,0.3)"}`,
@@ -3249,12 +3918,10 @@ function ContextBar({
                 onClick={() => { onScopeChange({ type: "all" }); setOpen(false); }}
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[11px] text-left transition-colors"
                 style={{ background: scope.type === "all" ? "rgba(59,130,246,0.12)" : "transparent", color: scope.type === "all" ? "#93c5fd" : "#c7c7cc" }}
-                onMouseEnter={(e) => { if (scope.type !== "all") e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
-                onMouseLeave={(e) => { if (scope.type !== "all") e.currentTarget.style.background = "transparent"; }}
               >
                 <Database size={11} style={{ flexShrink: 0 }} />
-                <span className="flex-1">All folders</span>
-                <span style={{ color: "rgba(134,134,139,0.5)", fontSize: 10 }}>{totalDocs}</span>
+                <span className="flex-1">{S.allFolders}</span>
+                <span style={{ color: "var(--muted-foreground)", fontSize: 10 }}>{totalDocs}</span>
                 {scope.type === "all" && <Check size={10} style={{ color: "#93c5fd", flexShrink: 0 }} />}
               </button>
               {collections.length > 0 && (
@@ -3269,12 +3936,10 @@ function ContextBar({
                       onClick={() => toggle(entry.name)}
                       className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[11px] text-left transition-colors"
                       style={{ background: sel ? "rgba(59,130,246,0.1)" : "transparent", color: sel ? "#93c5fd" : "#c7c7cc" }}
-                      onMouseEnter={(e) => { if (!sel) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
-                      onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = "transparent"; }}
                     >
                       <FolderOpen size={11} style={{ flexShrink: 0 }} />
                       <span className="flex-1 truncate">{entry.name}</span>
-                      <span style={{ color: "rgba(134,134,139,0.5)", fontSize: 10 }}>{entry.doc_count}</span>
+                      <span style={{ color: "var(--muted-foreground)", fontSize: 10 }}>{entry.doc_count}</span>
                       {sel && <Check size={10} style={{ color: "#93c5fd", flexShrink: 0 }} />}
                     </button>
                   );
@@ -3290,13 +3955,11 @@ function ContextBar({
                       })}
                       className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[11px] text-left transition-colors"
                       style={{ color: "#c7c7cc" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       {isExpanded ? <ChevronDown size={10} style={{ flexShrink: 0 }} /> : <ChevronRight size={10} style={{ flexShrink: 0 }} />}
                       <FolderOpen size={11} style={{ flexShrink: 0 }} />
                       <span className="flex-1 truncate font-semibold">{entry.name}</span>
-                      <span style={{ color: "rgba(134,134,139,0.5)", fontSize: 10 }}>{entry.totalCount}</span>
+                      <span style={{ color: "var(--muted-foreground)", fontSize: 10 }}>{entry.totalCount}</span>
                     </button>
                     {isExpanded && entry.children.map((child) => {
                       const sel = selectedNames.includes(child.fullName);
@@ -3306,12 +3969,12 @@ function ContextBar({
                           onClick={() => toggle(child.fullName)}
                           className="w-full flex items-center gap-2 py-2 rounded-lg text-[11px] text-left transition-colors"
                           style={{ paddingLeft: 26, paddingRight: 12, background: sel ? "rgba(59,130,246,0.1)" : "transparent", color: sel ? "#93c5fd" : "#c7c7cc" }}
-                          onMouseEnter={(e) => { if (!sel) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
-                          onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = "transparent"; }}
+                         
+                         
                         >
                           <FolderOpen size={11} style={{ flexShrink: 0 }} />
                           <span className="flex-1 truncate">{child.label}</span>
-                          <span style={{ color: "rgba(134,134,139,0.5)", fontSize: 10 }}>{child.doc_count}</span>
+                          <span style={{ color: "var(--muted-foreground)", fontSize: 10 }}>{child.doc_count}</span>
                           {sel && <Check size={10} style={{ color: "#93c5fd", flexShrink: 0 }} />}
                         </button>
                       );
@@ -3326,16 +3989,14 @@ function ContextBar({
 
       <button
         onClick={() => onHybridChange(!hybridMode)}
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all duration-200 shrink-0"
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-opacity duration-200 shrink-0"
         style={{
-          background: hybridMode ? "linear-gradient(135deg, #1e40af, #3b82f6)" : "rgba(255,255,255,0.04)",
+          background: hybridMode ? "var(--primary)" : "rgba(255,255,255,0.04)",
           border: `1px solid ${hybridMode ? "rgba(59,130,246,0.5)" : "rgba(255,255,255,0.08)"}`,
-          color: hybridMode ? "#fff" : "rgba(134,134,139,0.5)",
-          boxShadow: hybridMode ? "0 0 10px rgba(59,130,246,0.3)" : "none",
+          color: hybridMode ? "#fff" : "var(--muted-foreground)",
         }}
       >
-        <span style={{ fontSize: 9 }}>⚡</span>
-        Hybrid
+        {S.hybridLabel}
       </button>
 
       <div className="flex items-center rounded-lg overflow-hidden shrink-0" style={{ border: "1px solid rgba(255,255,255,0.08)" }}>
@@ -3348,13 +4009,13 @@ function ContextBar({
             key={key}
             onClick={() => onEffortChange(key)}
             title={title}
-            className="flex items-center gap-1 px-2 py-1 text-[10px] font-medium transition-all duration-150"
+            className="flex items-center gap-1 px-2 py-1 text-[10px] font-medium transition-opacity duration-150"
             style={{
               background: effort === key ? "rgba(59,130,246,0.18)" : "transparent",
               color: effort === key ? "#93c5fd" : "rgba(134,134,139,0.6)",
             }}
-            onMouseEnter={(e) => { if (effort !== key) e.currentTarget.style.color = "#c7c7cc"; }}
-            onMouseLeave={(e) => { if (effort !== key) e.currentTarget.style.color = "rgba(134,134,139,0.6)"; }}
+           
+           
           >
             <Icon size={10} />
             {label}
@@ -3460,12 +4121,12 @@ function TranslatorPanel({
         style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}
       >
         <div className="flex items-center gap-3">
-          <span className="text-[13px] font-semibold" style={{ color: "#F5F5F7" }}>日本語 Translator</span>
+          <span className="text-[13px] font-semibold" style={{ color: "#F5F5F7" }}>{S.translatorTitle}</span>
           <span
             className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
             style={{ background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.25)", color: "#fca5a5" }}
           >
-            JP → VN
+            {S.translatorPair}
           </span>
           {(prov.key || serverProviders[prov.provider]) && (
             <span
@@ -3490,10 +4151,10 @@ function TranslatorPanel({
           {(jpInput || vnOutput) && !isStreaming && (
             <button
               onClick={handleReset}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] transition-all"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] transition-opacity"
               style={{ border: "1px solid rgba(255,255,255,0.1)", color: "#86868B" }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = "#F5F5F7"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.25)"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)"; }}
+             
+             
             >
               <RefreshCw size={11} />
               {S.txResetBtn}
@@ -3504,7 +4165,7 @@ function TranslatorPanel({
 
       {/* 2-panel layout */}
       <div className="flex-1 flex min-h-0">
-        {/* Left panel — JP input */}
+        {/* Left panel, JP input */}
         <div
           className="flex-1 flex flex-col min-w-0"
           style={{ borderRight: "1px solid rgba(255,255,255,0.06)" }}
@@ -3514,18 +4175,21 @@ function TranslatorPanel({
             style={{ borderBottom: "1px solid rgba(255,255,255,0.05)" }}
           >
             <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "#86868B" }}>
-              🇯🇵 {S.txJapaneseLabel}
+              {S.txJapaneseLabel}
             </span>
             {jpInput && (
               <div className="flex items-center gap-2">
-                <span className="text-[10px]" style={{ color: "rgba(134,134,139,0.5)" }}>
+                <span className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>
                   {S.txCharCount(jpInput.length)}
                 </span>
                 <button
                   onClick={() => setJpInput("")}
-                  style={{ color: "rgba(134,134,139,0.4)" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = "#86868B")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(134,134,139,0.4)")}
+                  className="ui-icon-btn w-6 h-6"
+                  aria-label={S.clearJpInput}
+                  title={S.clearJpInput}
+                  style={{ color: "var(--muted-foreground)" }}
+                 
+                 
                 >
                   <X size={12} />
                 </button>
@@ -3537,7 +4201,7 @@ function TranslatorPanel({
             value={jpInput}
             onChange={(e) => setJpInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); handleTranslate(); } }}
-            placeholder={`日本語のテキストをここに貼り付けてください…\n\n${S.txCtrlEnterHint}`}
+            placeholder={`${S.jpPastePlaceholder}\n\n${S.txCtrlEnterHint}`}
             className="flex-1 bg-transparent resize-none outline-none p-4 text-sm leading-relaxed scrollbar-hide"
             style={{
               color: "#F5F5F7",
@@ -3555,13 +4219,12 @@ function TranslatorPanel({
             <button
               onClick={handleTranslate}
               disabled={!jpInput.trim() || isLoading || isStreaming}
-              className="flex items-center gap-2 px-5 py-1.5 rounded-full text-[12px] font-semibold transition-all duration-200"
+              className="flex items-center gap-2 px-5 py-1.5 rounded-full text-[12px] font-semibold transition-opacity duration-200"
               style={{
                 background: jpInput.trim() && !isLoading && !isStreaming
-                  ? "linear-gradient(135deg, #2563EB, #3B82F6)"
+                  ? "var(--primary)"
                   : "rgba(255,255,255,0.06)",
                 color: jpInput.trim() && !isLoading && !isStreaming ? "#fff" : "rgba(134,134,139,0.4)",
-                boxShadow: jpInput.trim() && !isLoading && !isStreaming ? "0 0 14px rgba(59,130,246,0.25)" : "none",
                 cursor: !jpInput.trim() || isLoading || isStreaming ? "not-allowed" : "pointer",
               }}
             >
@@ -3574,7 +4237,7 @@ function TranslatorPanel({
           </div>
         </div>
 
-        {/* Right panel — VN output */}
+        {/* Right panel, VN output */}
         <div className="flex-1 flex flex-col min-w-0">
           <div
             className="shrink-0 flex items-center justify-between px-4 py-2"
@@ -3582,7 +4245,7 @@ function TranslatorPanel({
           >
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "#86868B" }}>
-                🇻🇳 {S.txVietnameseLabel}
+                {S.txVietnameseLabel}
               </span>
               {txStatus === "streaming" && (
                 <span className="text-[10px]" style={{ color: "#3B82F6" }}>{S.txProgressLabel(txProgress)}</span>
@@ -3601,10 +4264,8 @@ function TranslatorPanel({
                   setTxCopied(true);
                   setTimeout(() => setTxCopied(false), 1500);
                 }}
-                className="flex items-center gap-1 text-[10px] transition-all"
+                className="flex items-center gap-1 text-[10px] transition-opacity"
                 style={{ color: txCopied ? "#10b981" : "#86868B" }}
-                onMouseEnter={(e) => { if (!txCopied) e.currentTarget.style.color = "#d1d1d6"; }}
-                onMouseLeave={(e) => { if (!txCopied) e.currentTarget.style.color = "#86868B"; }}
               >
                 {txCopied ? <Check size={11} /> : <Copy size={11} />}
                 {txCopied ? S.copiedBtn : S.copyBtn}
@@ -3615,12 +4276,12 @@ function TranslatorPanel({
           {(isLoading || isStreaming || txStatus === "done") && (
             <div className="shrink-0 h-[2px] w-full" style={{ background: "rgba(255,255,255,0.05)" }}>
               <div
-                className="h-[2px] transition-all duration-300"
+                className="h-[2px] transition-opacity duration-300"
                 style={{
                   width: `${txProgress}%`,
                   background: txStatus === "done"
                     ? "#10b981"
-                    : "linear-gradient(90deg, #2563EB, #3B82F6)",
+                    : "var(--primary)",
                 }}
               />
             </div>
@@ -3671,7 +4332,7 @@ function TranslatorPanel({
             ) : (
               <div
                 className="h-full flex flex-col items-center justify-center gap-2"
-                style={{ color: "rgba(134,134,139,0.25)" }}
+                style={{ color: "var(--muted-foreground)" }}
               >
                 <span style={{ fontSize: 36, fontFamily: "serif" }}>翻</span>
                 <span className="text-[12px]">{S.txEmptyPlaceholder}</span>
@@ -3684,10 +4345,34 @@ function TranslatorPanel({
   );
 }
 
-type AuthUser = { id: string; email: string; role: string; created_at: number; department?: string | null; is_department_head?: boolean; expires_at?: number | null };
+type AuthUser = { id: string; email: string; role: string; created_at: number; department?: string | null; is_department_head?: boolean; expires_at?: number | null; must_change_password?: boolean };
+
+const IMAGE_PREVIEW_MEMORY: Record<string, string> = {};
+const IMAGE_DRAFT_MEMORY: Record<string, ChatImageDraft> = {};
+
+function rememberImagePreviews(images: ChatImageDraft[]) {
+  for (const img of images) {
+    IMAGE_PREVIEW_MEMORY[img.id] = img.previewUrl;
+    IMAGE_DRAFT_MEMORY[img.id] = img;
+  }
+}
+
+function draftsFromMarkers(markers: ChatImageMarker[] | undefined): ChatImageDraft[] {
+  if (!markers?.length) return [];
+  return markers.map((marker) => IMAGE_DRAFT_MEMORY[marker.id]).filter((img): img is ChatImageDraft => !!img);
+}
+
+const IMAGE_ERROR_LABELS = (S: typeof UI_STRINGS.vi): Record<ImageErrorCode, string> => ({
+  image_invalid: S.imageInvalid,
+  image_type_not_allowed: S.imageTypeNotAllowed,
+  image_too_large: S.imageTooLarge,
+  image_too_many: S.imageTooMany,
+  image_model_cannot_see: S.imageModelCannotSee,
+  image_webp_not_supported: S.imageWebpNotSupported,
+});
 
 // value must match the KB collection folder name exactly (e.g. "AanJSC_Documents/Engineering")
-// — the department-head approval system compares user.department against that folder name
+//, the department-head approval system compares user.department against that folder name
 // directly, so a display-only Vietnamese label here would silently break authority matching.
 const DEPARTMENT_OPTIONS: { value: string; label: string }[] = [
   { value: "Ban Giám đốc", label: "Ban Giám đốc" },
@@ -3709,7 +4394,15 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [errorKey, setErrorKey] = useState("");
+  const [errorDetail, setErrorDetail] = useState("");
+  const [resetMode, setResetMode] = useState(false);
+  const [resetCode, setResetCode] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetConfirm, setResetConfirm] = useState("");
+  const [resetNotice, setResetNotice] = useState(false);
+  const error = errorKey ? String((S as Record<string, unknown>)[errorKey] || errorDetail) : errorDetail;
+  const setError = (key: string, detail = "") => { setErrorKey(key); setErrorDetail(detail); };
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement>(null);
 
@@ -3738,13 +4431,57 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data?.detail || S.loginGenericError);
+        if (res.status === 401) setError("loginWrongCredentials");
+        else if (typeof data?.detail === "string") setError("", data.detail);
+        else setError("loginGenericError");
         setLoading(false);
         return;
       }
       onLogin(data.access_token, data.user);
     } catch {
-      setError(S.loginGenericError);
+      setError("loginGenericError");
+      setLoading(false);
+    }
+  };
+
+  const handleReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !resetCode.trim() || !resetPassword || loading) return;
+    if (resetPassword.length < 8) {
+      setError("changePasswordTooShort");
+      return;
+    }
+    if (resetPassword !== resetConfirm) {
+      setError("changePasswordMismatch");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setResetNotice(false);
+    try {
+      const res = await fetch("/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), code: resetCode.trim(), new_password: resetPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429) setError("resetTooMany");
+        else if (res.status === 401) setError("resetInvalid");
+        else if (typeof data?.detail === "string") setError("", data.detail);
+        else setError("resetFailed");
+        setLoading(false);
+        return;
+      }
+      setResetMode(false);
+      setResetCode("");
+      setResetPassword("");
+      setResetConfirm("");
+      setPassword("");
+      setResetNotice(true);
+      setLoading(false);
+    } catch {
+      setError("resetFailed");
       setLoading(false);
     }
   };
@@ -3764,30 +4501,18 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
     e.currentTarget.style.background = "#19191c";
   };
   const canSubmit = !!email.trim() && !!password && !loading;
+  const canReset = !!email.trim() && !!resetCode.trim() && !!resetPassword && !!resetConfirm && !loading;
 
   return (
-    <div className="w-screen h-screen flex items-center justify-center relative overflow-hidden" style={{ background: "#08080a" }}>
-      <div
-        className="absolute pointer-events-none"
-        style={{
-          width: 640,
-          height: 640,
-          background: "radial-gradient(circle, rgba(59,130,246,0.13) 0%, rgba(59,130,246,0) 68%)",
-          top: "50%",
-          left: "50%",
-          transform: "translate(-50%, -50%)",
-        }}
-      />
-
+    <div className="w-screen h-screen flex items-center justify-center relative overflow-hidden" style={{ background: "var(--background)" }}>
       <form
-        onSubmit={handleSubmit}
-        className="w-full flex flex-col gap-5 p-10 rounded-[28px] relative"
+        onSubmit={resetMode ? handleReset : handleSubmit}
+        className="w-full flex flex-col gap-5 p-8 relative"
         style={{
           maxWidth: 380,
-          background: "linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.015))",
-          border: "1px solid rgba(255,255,255,0.09)",
-          boxShadow: "0 24px 60px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.05)",
-          backdropFilter: "blur(20px)",
+          background: "var(--card)",
+          border: "1px solid var(--border)",
+          borderRadius: "var(--radius-card)",
         }}
       >
         <div className="absolute top-4 right-4" ref={langMenuRef}>
@@ -3796,8 +4521,8 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
             onClick={() => setLangMenuOpen((o) => !o)}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] transition-colors"
             style={{ color: "rgba(134,134,139,0.8)", background: "rgba(255,255,255,0.04)" }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(134,134,139,0.8)")}
+           
+           
           >
             <Globe size={12} />
             {uiLang.toUpperCase()}
@@ -3812,10 +4537,10 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
                   key={code}
                   type="button"
                   onClick={() => { onSetUiLang(code); setLangMenuOpen(false); }}
-                  className="w-full flex items-center justify-between px-3 py-2 text-[11px] transition-colors text-left"
+                  className="ui-menu-item w-full flex items-center justify-between px-3 py-2 text-[11px] text-left"
                   style={{ color: uiLang === code ? "#f5f5f7" : "#86868B" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                 
+                 
                 >
                   <span>{label}</span>
                   {uiLang === code && <Check size={11} style={{ color: "#c7c7cc" }} />}
@@ -3826,8 +4551,8 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
         </div>
 
         <div className="flex flex-col items-center gap-2 mb-1">
-          <h1 className="text-[21px] font-semibold tracking-tight" style={{ color: "#F5F5F7" }}>{S.loginTitle}</h1>
-          <p className="text-[12.5px] text-center" style={{ color: "rgba(134,134,139,0.85)" }}>{S.loginSubtitle}</p>
+          <h1 className="text-[21px] font-semibold tracking-tight" style={{ color: "#F5F5F7" }}>{resetMode ? S.resetTitle : S.loginTitle}</h1>
+          <p className="text-[12.5px] text-center" style={{ color: "var(--muted-foreground)" }}>{resetMode ? S.resetSubtitle : S.loginSubtitle}</p>
         </div>
 
         <div className="flex flex-col gap-3">
@@ -3842,6 +4567,43 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
             className="login-input w-full text-[13.5px] rounded-2xl px-4 py-3 outline-none"
             style={inputStyle}
           />
+          {resetMode ? (
+            <>
+              <input
+                type="text"
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value)}
+                onFocus={focusInput}
+                onBlur={blurInput}
+                placeholder={S.resetCodePlaceholder}
+                className="login-input w-full text-[13.5px] rounded-2xl px-4 py-3 outline-none"
+                style={inputStyle}
+                autoComplete="one-time-code"
+              />
+              <input
+                type={showPassword ? "text" : "password"}
+                value={resetPassword}
+                onChange={(e) => setResetPassword(e.target.value)}
+                onFocus={focusInput}
+                onBlur={blurInput}
+                placeholder={S.resetNewPasswordPlaceholder}
+                className="login-input w-full text-[13.5px] rounded-2xl px-4 py-3 outline-none"
+                style={inputStyle}
+                autoComplete="new-password"
+              />
+              <input
+                type={showPassword ? "text" : "password"}
+                value={resetConfirm}
+                onChange={(e) => setResetConfirm(e.target.value)}
+                onFocus={focusInput}
+                onBlur={blurInput}
+                placeholder={S.resetConfirmPlaceholder}
+                className="login-input w-full text-[13.5px] rounded-2xl px-4 py-3 outline-none"
+                style={inputStyle}
+                autoComplete="new-password"
+              />
+            </>
+          ) : (
           <div className="relative">
             <input
               type={showPassword ? "text" : "password"}
@@ -3856,32 +4618,38 @@ function LoginScreen({ uiLang, onSetUiLang, onLogin }: { uiLang: Lang; onSetUiLa
             <button
               type="button"
               onClick={() => setShowPassword((s) => !s)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
-              style={{ color: "rgba(134,134,139,0.7)" }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = "#d1d1d6")}
-              onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(134,134,139,0.7)")}
+              className="ui-icon-btn absolute right-3 top-1/2 -translate-y-1/2 w-7 h-7"
+              aria-label={showPassword ? S.hidePassword : S.showPassword}
             >
               {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
           </div>
+          )}
         </div>
 
+        {resetNotice && (
+          <p className="text-[12px] px-1 -mt-1" style={{ color: "#86efac" }}>{S.resetSuccess}</p>
+        )}
         {error && (
           <p className="text-[12px] px-1 -mt-1" style={{ color: "#f87171" }}>{error}</p>
         )}
 
         <button
           type="submit"
-          disabled={!canSubmit}
-          className="w-full py-3 rounded-2xl text-[13.5px] font-semibold transition-all duration-200"
+          disabled={resetMode ? !canReset : !canSubmit}
+          className="btn-accent w-full py-3 text-[13.5px] font-semibold"
           style={{
-            background: canSubmit ? "linear-gradient(135deg, #4338CA 0%, #4F46E5 45%, #6D5BF5 100%)" : "rgba(255,255,255,0.05)",
-            color: canSubmit ? "#fff" : "rgba(134,134,139,0.4)",
-            cursor: canSubmit ? "pointer" : "not-allowed",
-            boxShadow: canSubmit ? "0 10px 28px rgba(79,70,229,0.35), inset 0 1px 0 rgba(255,255,255,0.15)" : "none",
+            cursor: (resetMode ? canReset : canSubmit) ? "pointer" : "not-allowed",
           }}
         >
-          {loading ? S.loginLoading : S.loginBtn}
+          {loading ? (resetMode ? S.resetLoading : S.loginLoading) : (resetMode ? S.resetBtn : S.loginBtn)}
+        </button>
+        <button
+          type="button"
+          className="ui-text-hover text-[12px] self-center"
+          onClick={() => { setResetMode((v) => !v); setError(""); setResetNotice(false); }}
+        >
+          {resetMode ? S.backToLogin : S.forgotPassword}
         </button>
       </form>
 
@@ -3918,6 +4686,36 @@ export default function App() {
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
   }, []);
 
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    fetch("/auth/me")
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          setAuthToken(null);
+          setCurrentUser(null);
+          return;
+        }
+        if (!res.ok) return;
+        const user = await res.json();
+        const next: AuthUser = {
+          id: user.id,
+          email: user.email,
+          role: user.role,
+          created_at: user.created_at,
+          department: user.department,
+          is_department_head: user.is_department_head,
+          expires_at: user.expires_at,
+          must_change_password: !!user.must_change_password,
+        };
+        localStorage.setItem(AUTH_USER_KEY, JSON.stringify(next));
+        setCurrentUser(next);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [authToken]);
+
   const handleLogin = (token: string, user: AuthUser) => {
     localStorage.setItem(AUTH_TOKEN_KEY, token);
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
@@ -3926,25 +4724,60 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (token) {
+      fetch("/auth/logout", { method: "POST" }).catch(() => {});
+    }
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
     setAuthToken(null);
     setCurrentUser(null);
   };
 
+  const handlePasswordChanged = (token: string, user: Record<string, unknown>) => {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      setAuthToken(token);
+    }
+    const next: AuthUser = {
+      id: String(user.id || currentUser?.id || ""),
+      email: String(user.email || currentUser?.email || ""),
+      role: String(user.role || currentUser?.role || "user"),
+      created_at: Number(user.created_at || currentUser?.created_at || 0),
+      department: (user.department as string | null | undefined) ?? currentUser?.department,
+      is_department_head: Boolean(user.is_department_head ?? currentUser?.is_department_head),
+      expires_at: (user.expires_at as number | null | undefined) ?? currentUser?.expires_at,
+      must_change_password: false,
+    };
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(next));
+    setCurrentUser(next);
+  };
+
   if (!authToken) {
     return <LoginScreen uiLang={authUiLang} onSetUiLang={handleSetAuthUiLang} onLogin={handleLogin} />;
   }
 
-  // Keying on the user id forces a full remount on every login/logout — otherwise
+  if (currentUser?.must_change_password) {
+    const S = UI_STRINGS[authUiLang];
+    return (
+      <ChangePasswordScreen
+        labels={S}
+        forced
+        onChanged={handlePasswordChanged}
+        onCancel={handleLogout}
+      />
+    );
+  }
+
+  // Keying on the user id forces a full remount on every login/logout, otherwise
   // React reuses the same AuthedApp instance across accounts in the same tab and
   // in-memory state (chats, KB filters, etc.) from the previous user leaks through
   // until a hard page reload happens to wipe it.
-  return <AuthedApp key={currentUser?.id ?? "anon"} currentUser={currentUser} onLogout={handleLogout} />;
+  return <AuthedApp key={currentUser?.id ?? "anon"} currentUser={currentUser} onLogout={handleLogout} onPasswordChanged={handlePasswordChanged} />;
 }
 
-function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; onLogout: () => void }) {
-  // Renaming a shared KB folder is restricted to admins and Ban Giám đốc — everyone
+function AuthedApp({ currentUser, onLogout, onPasswordChanged }: { currentUser: AuthUser | null; onLogout: () => void; onPasswordChanged: (token: string, user: Record<string, unknown>) => void }) {
+  // Renaming a shared KB folder is restricted to admins and Ban Giám đốc, everyone
   // else needs to go through the (not yet built) approval workflow instead of
   // renaming freely.
   const canRenameFolders = currentUser?.role === "admin" || currentUser?.department === "Ban Giám đốc";
@@ -3961,6 +4794,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const [chatsSynced, setChatsSynced] = useState(false);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [mode, setMode] = useState<"chat" | "translate">("chat");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const getProviderKeyInfo = (provider: string) => {
     switch (provider) {
@@ -4031,6 +4865,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
+  const [pendingImages, setPendingImages] = useState<ChatImageDraft[]>([]);
+  const [composerDragOver, setComposerDragOver] = useState(false);
+  const [visionCapability, setVisionCapability] = useState<VisionCapability | null>(null);
+  const [visionWarning, setVisionWarning] = useState("");
+  const [imageError, setImageError] = useState("");
+  const chatImageInputRef = useRef<HTMLInputElement>(null);
+  const pendingImagesRef = useRef<ChatImageDraft[]>([]);
+  pendingImagesRef.current = pendingImages;
   const [inputFocused, setInputFocused] = useState(false);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
   const [browsePreview, setBrowsePreview] = useState<{ url: string; domain: string } | null>(null);
@@ -4101,7 +4943,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const [templateSearch, setTemplateSearch] = useState("");
   const templateMenuRef = useRef<HTMLDivElement>(null);
   const [deletingChatId, setDeletingChatId] = useState<string | null>(null);
-  // Bulk multi-select delete for chat history — separate from the single-chat
+  // Bulk multi-select delete for chat history, separate from the single-chat
   // delete above so that flow stays untouched.
   const [chatSelectMode, setChatSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(new Set());
@@ -4111,7 +4953,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const [clearDataError, setClearDataError] = useState("");
   const [clearDataVerifying, setClearDataVerifying] = useState(false);
   // Destructive KB actions (delete folder/group/document) require re-entering the
-  // admin password — same idea as clearData above, but generic over any delete action.
+  // admin password, same idea as clearData above, but generic over any delete action.
   const [kbDeleteAction, setKbDeleteAction] = useState<(() => void | Promise<void>) | null>(null);
   const [kbDeletePassword, setKbDeletePassword] = useState("");
   const [kbDeleteError, setKbDeleteError] = useState("");
@@ -4130,7 +4972,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const [rejectingRequestId, setRejectingRequestId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   // Approving a "delete entire folder" request is far more destructive than any
-  // other request type here — it wipes every document in that folder at once,
+  // other request type here, it wipes every document in that folder at once,
   // with no undo if the source files aren't preserved elsewhere. Everything else
   // (rename, single-document delete, add-confirmation) approves in one click.
   const [confirmingApproveId, setConfirmingApproveId] = useState<string | null>(null);
@@ -4263,18 +5105,18 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sensitivity: value }),
     });
-    if (r.ok) loadKbDocs(); else addToast("Không thể đổi mức độ bảo mật", "error");
+    if (r.ok) loadKbDocs(); else addToast(S.sensitivityUpdateFailed, "error");
   };
   const handleSetLang = (lang: Lang) => { localStorage.setItem("ui_lang", lang); setUiLang(lang); };
   useEffect(() => {
     // Re-derive default template names when the UI language changes (or on first
     // mount, to self-heal a language cached from before this per-language default
-    // existed) — but only if the user never actually customized the defaults
+    // existed), but only if the user never actually customized the defaults
     // (added/removed any), so real user edits are never overwritten.
     const defaultIds = new Set(["d1", "d2", "d3", "d4", "d5"]);
     const currentIds = promptTemplates.map((t) => t.id);
     // A pinned template is real user customization even though its id is still
-    // one of the defaults — without this check, pinning one and later touching
+    // one of the defaults, without this check, pinning one and later touching
     // this effect again (e.g. a page reload) would silently wipe the pin, since
     // the id-set check alone can't tell "untouched" apart from "same 5 ids, but
     // the user changed something about them."
@@ -4310,7 +5152,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const [orModels, setOrModels] = useState<{id:string,label:string,note:string}[]>(OPENROUTER_MODELS_FALLBACK);
   const [orLoading, setOrLoading] = useState(false);
 
-  // Models available for "regenerate with a different model" — only providers with
+  // Models available for "regenerate with a different model", only providers with
   // a configured key (local or server .env), since offering a model that will just
   // fail on click isn't useful. Ollama is always available (no key needed).
   const availableModelsForRegenerate = useMemo(() => {
@@ -4337,6 +5179,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const [editingProviderKey, setEditingProviderKey] = useState<string | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [resetCodeInfo, setResetCodeInfo] = useState<{ email: string; code: string; expiresAt: number } | null>(null);
   const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
   const [memoryTab, setMemoryTab] = useState<"global" | "chat">("global");
   const [chatNoteInputs, setChatNoteInputs] = useState<Record<string, string>>({});
@@ -4370,7 +5215,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     if (!c) return;
     const r = await fetch("/memory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: c }) });
     if (r.ok) { setNewMemory(""); refreshMemories(); }
-    else { const err = await r.json().catch(() => ({})); addToast(err?.detail || "Không thể lưu bộ nhớ", "error"); }
+    else { const err = await r.json().catch(() => ({})); addToast(err?.detail || S.memorySaveFailed, "error"); }
   };
   const deleteMemory = async (id: string) => {
     const r = await fetch(`/memory/${id}`, { method: "DELETE" });
@@ -4558,7 +5403,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, answer, rating, model, document_ids: documentIds }),
-    }).then((r) => { if (!r.ok) addToast("Feedback lưu thất bại", "error"); }).catch(() => addToast("Feedback lưu thất bại", "error"));
+    }).then((r) => { if (!r.ok) addToast(S.feedbackSaveFailed, "error"); }).catch(() => addToast("Feedback lưu thất bại", "error"));
   }, [currentUser?.id, addToast, S]);
 
   const deleteKbDoc = useCallback(async (docId: string, name: string) => {
@@ -4601,8 +5446,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     await loadKbDocs();
   }, [fetchCollections, loadKbDocs]);
 
-  // The parent group ("AanJSC_Documents") isn't a real collection — it's just a
-  // shared name prefix — so "renaming" it means renaming every child's prefix
+  // The parent group ("AanJSC_Documents") isn't a real collection, it's just a
+  // shared name prefix, so "renaming" it means renaming every child's prefix
   // in one batch (e.g. "AanJSC_Documents/Engineering" -> "NewName/Engineering").
   const renameFolderGroup = useCallback(async (oldPrefix: string, newPrefix: string, childFullNames: string[]) => {
     try {
@@ -4646,7 +5491,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ collection: targetCollection }),
     });
-    if (!res.ok) addToast((await res.json().catch(() => null))?.detail || "Move failed", "error");
+    if (!res.ok) addToast((await res.json().catch(() => null))?.detail || S.moveFailed, "error");
     setMovingDoc(null);
     await fetchCollections();
     await loadKbDocs();
@@ -4709,8 +5554,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         <div
           className="group/folder flex items-center gap-1.5 px-2 py-1.5 rounded-lg"
           style={{ background: isKbSelected ? "rgba(59,130,246,0.1)" : "transparent" }}
-          onMouseEnter={(e) => { if (!isKbSelected) e.currentTarget.style.background = "rgba(255,255,255,0.04)"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.background = isKbSelected ? "rgba(59,130,246,0.1)" : "transparent"; }}
+         
+         
         >
           <button
             onClick={() => setExpandedFolders((prev) => {
@@ -4751,26 +5596,26 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               onClick={() => setKbFilter(kbFilter === folderName ? null : folderName)}
             >
               {displayName}
-              {isPending && <span style={{ color: "rgba(134,134,139,0.4)", fontSize: 9 }}> ·new</span>}
+              {isPending && <span style={{ color: "var(--muted-foreground)", fontSize: 9 }}> ·{S.newFolderBadge}</span>}
             </button>
           )}
-          <span className="text-[9px] flex-shrink-0" style={{ color: "rgba(134,134,139,0.4)" }}>{files.length}</span>
+          <span className="text-[9px] flex-shrink-0" style={{ color: "var(--muted-foreground)" }}>{files.length}</span>
           {confirmingDelete === folderName ? (
             <div className="flex items-center gap-1 flex-shrink-0">
-              <span className="text-[9px]" style={{ color: "#f87171" }}>Xóa?</span>
+              <span className="text-[9px]" style={{ color: "#f87171" }}>{S.deleteFolderConfirm}</span>
               <button
                 onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); requestKbDelete(() => deleteFolder(folderName)); }}
                 className="px-1.5 py-0.5 rounded text-[9px] font-medium"
                 style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}
               >
-                Có
+                {S.yes}
               </button>
               <button
                 onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); }}
                 className="px-1.5 py-0.5 rounded text-[9px]"
                 style={{ color: "#86868B", border: "1px solid rgba(255,255,255,0.1)" }}
               >
-                Không
+                {S.no}
               </button>
             </div>
           ) : (
@@ -4780,9 +5625,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   onClick={(e) => { e.stopPropagation(); setRenamingFolder(folderName); setRenameValue(folderName); }}
                   className="p-0.5 rounded"
                   style={{ color: "#86868B" }}
-                  title="Rename"
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "#c7c7cc"; (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.06)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                  title={S.renameFolder} aria-label={S.renameFolder}
+                 
+                 
                 >
                   <Pencil size={9} />
                 </button>
@@ -4791,9 +5636,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   onClick={(e) => { e.stopPropagation(); setRenameRequestTarget({ name: folderName, displayName }); setRenameRequestNewName(displayName); }}
                   className="p-0.5 rounded"
                   style={{ color: "#86868B" }}
-                  title="Request rename"
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "#c7c7cc"; (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.06)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                  title={S.requestRename} aria-label={S.requestRename}
+                 
+                 
                 >
                   <Send size={9} />
                 </button>
@@ -4803,9 +5648,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   onClick={(e) => { e.stopPropagation(); setConfirmingDelete(folderName); }}
                   className="p-0.5 rounded"
                   style={{ color: "#86868B" }}
-                  title="Delete folder"
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "#f87171"; (e.currentTarget as HTMLElement).style.background = "rgba(239,68,68,0.1)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                  title={S.deleteFolder} aria-label={S.deleteFolder}
+                 
+                 
                 >
                   <Trash2 size={9} />
                 </button>
@@ -4814,9 +5659,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   onClick={(e) => { e.stopPropagation(); submitDeleteRequest(folderName, null, null); }}
                   className="p-0.5 rounded"
                   style={{ color: "#86868B" }}
-                  title="Gửi yêu cầu xóa cả thư mục"
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "#f87171"; (e.currentTarget as HTMLElement).style.background = "rgba(239,68,68,0.1)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                  title={S.requestDeleteFolder} aria-label={S.requestDeleteFolder}
+                 
+                 
                 >
                   <Trash2 size={9} />
                 </button>
@@ -4833,11 +5678,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 <div
                   key={doc.document_id}
                   className="group/file flex items-center gap-1.5 pl-6 pr-2 py-1 rounded-lg"
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.03)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                 
+                 
                 >
                   {fileIcon(name)}
-                  <span className="flex-1 truncate text-[10px]" style={{ color: "#888" }} title={name}>{name}</span>
+                  <span className="flex-1 truncate text-[10px]" style={{ color: "var(--muted-foreground)" }} title={name}>{name}</span>
                   {movingDoc === doc.document_id ? (
                     <select
                       autoFocus
@@ -4846,7 +5691,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                       className="text-[10px] rounded"
                       style={{ background: "#1c1c1e", border: "1px solid rgba(59,130,246,0.4)", color: "#c7c7cc", padding: "1px 3px", maxWidth: 80, outline: "none" }}
                     >
-                      <option value="">Move to…</option>
+                      <option value="">{S.moveToPlaceholder}</option>
                       {Object.keys(folderMap).filter((f) => f !== folderName).map((f) => (
                         <option key={f} value={f}>{f}</option>
                       ))}
@@ -4857,9 +5702,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                         onClick={() => setMovingDoc(doc.document_id)}
                         className="p-0.5 rounded"
                         style={{ color: "#86868B" }}
-                        title="Move to folder"
-                        onMouseEnter={(e) => { e.currentTarget.style.color = "#93c5fd"; (e.currentTarget as HTMLElement).style.background = "rgba(59,130,246,0.08)"; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                        title={S.moveToFolder} aria-label={S.moveToFolder}
                       >
                         <ArrowRight size={9} />
                       </button>
@@ -4868,9 +5711,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           onClick={() => requestKbDelete(() => deleteKbDoc(doc.document_id, name))}
                           className="p-0.5 rounded"
                           style={{ color: "#86868B" }}
-                          title="Delete file"
-                          onMouseEnter={(e) => { e.currentTarget.style.color = "#f87171"; (e.currentTarget as HTMLElement).style.background = "rgba(239,68,68,0.1)"; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                          title={S.deleteFile} aria-label={S.deleteFile}
+                         
+                         
                         >
                           <Trash2 size={9} />
                         </button>
@@ -4879,9 +5722,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           onClick={() => submitDeleteRequest(folderName, doc.document_id, name)}
                           className="p-0.5 rounded"
                           style={{ color: "#86868B" }}
-                          title="Gửi yêu cầu xóa"
-                          onMouseEnter={(e) => { e.currentTarget.style.color = "#f87171"; (e.currentTarget as HTMLElement).style.background = "rgba(239,68,68,0.1)"; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                          title={S.requestDeleteFile} aria-label={S.requestDeleteFile}
+                         
+                         
                         >
                           <Send size={9} />
                         </button>
@@ -4892,7 +5735,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               );
             })}
             {files.length === 0 && (
-              <p className="pl-6 py-1 text-[10px]" style={{ color: "rgba(134,134,139,0.3)" }}>Empty folder</p>
+              <p className="pl-6 py-1 text-[10px]" style={{ color: "var(--muted-foreground)" }}>{S.emptyFolder}</p>
             )}
           </div>
         )}
@@ -4948,30 +5791,30 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           {displayName}
         </button>
       )}
-      <span className="text-[10px] shrink-0" style={{ color: "#86868B" }}>{matchCount} {matchCount === 1 ? "file" : "files"}</span>
+      <span className="text-[10px] shrink-0" style={{ color: "#86868B" }}>{S.filesCount(matchCount)}</span>
       {confirmingDelete === name ? (
         <div className="flex items-center gap-1 shrink-0">
-          <span className="text-[10px]" style={{ color: "#f87171" }}>Xóa?</span>
-          <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); requestKbDelete(() => deleteFolder(name)); }} className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}>Có</button>
+          <span className="text-[10px]" style={{ color: "#f87171" }}>{S.deleteFolderConfirm}</span>
+          <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); requestKbDelete(() => deleteFolder(name)); }} className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}>{S.yes}</button>
           <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); }} className="px-1.5 py-0.5 rounded text-[10px]" style={{ color: "#86868B", border: "1px solid rgba(255,255,255,0.1)" }}>✕</button>
         </div>
       ) : (
         <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover/kbf:opacity-100 transition-opacity">
           {canRenameFolders ? (
-            <button onClick={(e) => { e.stopPropagation(); setRenamingFolder(name); setRenameValue(name); }} className="p-1 rounded hover:bg-white/10" title="Rename">
+            <button onClick={(e) => { e.stopPropagation(); setRenamingFolder(name); setRenameValue(name); }} className="p-1 rounded hover:bg-white/10" title={S.renameFolder} aria-label={S.renameFolder}>
               <Pencil size={11} style={{ color: "#86868B" }} />
             </button>
           ) : (
-            <button onClick={(e) => { e.stopPropagation(); setRenameRequestTarget({ name, displayName }); setRenameRequestNewName(displayName); }} className="p-1 rounded hover:bg-white/10" title="Request rename">
+            <button onClick={(e) => { e.stopPropagation(); setRenameRequestTarget({ name, displayName }); setRenameRequestNewName(displayName); }} className="p-1 rounded hover:bg-white/10" title={S.requestRename} aria-label={S.requestRename}>
               <Send size={11} style={{ color: "#86868B" }} />
             </button>
           )}
           {canActOnCollection(name) ? (
-            <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(name); }} className="p-1 rounded hover:bg-white/10" title="Delete folder">
+            <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(name); }} className="p-1 rounded hover:bg-white/10" title={S.deleteFolder} aria-label={S.deleteFolder}>
               <Trash2 size={11} style={{ color: "#86868B" }} />
             </button>
           ) : (
-            <button onClick={(e) => { e.stopPropagation(); submitDeleteRequest(name, null, null); }} className="p-1 rounded hover:bg-white/10" title="Gửi yêu cầu xóa cả thư mục">
+            <button onClick={(e) => { e.stopPropagation(); submitDeleteRequest(name, null, null); }} className="p-1 rounded hover:bg-white/10" title={S.requestDeleteFolder} aria-label={S.requestDeleteFolder}>
               <Trash2 size={11} style={{ color: "#86868B" }} />
             </button>
           )}
@@ -4993,8 +5836,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
 
   useEffect(() => {
     if (userScrolledRef.current) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isProcessing]);
+    messagesEndRef.current?.scrollIntoView({ behavior: isStreaming ? "auto" : "smooth" });
+  }, [messages, isProcessing, isStreaming]);
 
   useEffect(() => {
     if (!modelMenuOpen) return;
@@ -5035,7 +5878,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     let combined: string;
     let selectRange: [number, number] | null = null;
     if (placeholder && input.trim()) {
-      // A blank already exists in the template — drop what the user typed
+      // A blank already exists in the template, drop what the user typed
       // into it so the result reads as one sentence instead of two glued
       // together ("Tóm tắt tài liệu: " + "báo cáo Q4" looked clumsier than
       // "Tóm tắt báo cáo Q4 thành...").
@@ -5102,7 +5945,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   // Pinned templates float to the top (stable order within each group); a search
   // box only shows up once the list is long enough that scanning it gets tedious.
   const visibleTemplates = useMemo(() => {
-    // Only apply the filter when the search box is actually shown (list > 6) —
+    // Only apply the filter when the search box is actually shown (list > 6) , 
     // otherwise deleting templates down to a short list while a search term was
     // still active hides the (now invisible) search box but leaves its stale
     // filter in effect, stranding the user at an unclearable "no results" state.
@@ -5137,7 +5980,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
 
   // Fetches the file through the app's own authenticated fetch (window.fetch is
   // globally patched to attach the Bearer token) instead of pointing an
-  // <iframe>/<img> straight at the API URL — a raw resource load can't carry a
+  // <iframe>/<img> straight at the API URL, a raw resource load can't carry a
   // custom Authorization header, which previously rendered as a raw
   // "Missing or invalid Authorization header" JSON error inside the viewer.
   const kbViewerObjectUrlRef = useRef<string | null>(null);
@@ -5165,7 +6008,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           kbViewerObjectUrlRef.current = url;
           setKbViewerContent({ kind: ext === "pdf" ? "pdf" : "image", url });
         } else if (ext === "docx") {
-          // Lazy-loaded — most users never open a docx preview in a session,
+          // Lazy-loaded, most users never open a docx preview in a session,
           // so this ~150KB parser shouldn't bloat the initial page bundle.
           const mammoth = await import("mammoth");
           const buf = await blob.arrayBuffer();
@@ -5235,14 +6078,15 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     fetch("/chat/sessions")
       .then((r) => r.json())
       .then((serverChats: Chat[]) => {
-        // The server response is authoritative once it arrives — including an
+        // The server response is authoritative once it arrives, including an
         // empty array, which is the normal, expected state for a brand-new
         // account. Only bailing out on a genuinely malformed response (not an
         // empty one) previously left a previous account's cached chats on
         // screen for any user with zero real sessions of their own.
         if (Array.isArray(serverChats)) {
-          setChats(serverChats);
-          saveChatsToStorage(serverChats, currentUser?.id);
+          const cleaned = stripChatImagesForStorage(serverChats);
+          setChats(cleaned);
+          saveChatsToStorage(cleaned, currentUser?.id);
         }
       })
       .catch(() => {})
@@ -5255,7 +6099,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       fetch("/chat/sessions", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(chats),
+        body: JSON.stringify(stripChatImagesForStorage(chats)),
       }).catch(() => {});
     }, 1500);
     return () => clearTimeout(t);
@@ -5276,23 +6120,95 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     });
   }, []);
 
-  const sendMessage = async (text?: string, modelOverride?: string, forceWeb?: boolean, baseMessages?: Message[]) => {
+  const attachChatImages = async (files: File[]) => {
+    if (!files.length) return;
+    setImageError("");
+    const room = Math.max(0, 4 - pendingImagesRef.current.length);
+    if (files.length > room) setImageError(S.imageTooMany);
+    const accepted = files.slice(0, room);
+    const next: ChatImageDraft[] = [];
+    for (const file of accepted) {
+      try {
+        next.push(await readFileAsChatImage(file));
+      } catch (err: unknown) {
+        const code = err && typeof err === "object" && "code" in err ? String((err as { code: string }).code) : "image_invalid";
+        setImageError(imageErrorText(code, IMAGE_ERROR_LABELS(S), S.imageInvalid));
+      }
+    }
+    if (!next.length) return;
+    rememberImagePreviews(next);
+    setPendingImages((prev) => [...prev, ...next].slice(0, 4));
+  };
+
+  useEffect(() => {
+    if (!pendingImages.length) {
+      setVisionWarning("");
+      setVisionCapability(null);
+      return;
+    }
+    let cancelled = false;
+    const model = encodeURIComponent(migrateModel(activeModel));
+    fetch(`/chat/vision-capability?model=${model}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error("capability");
+        return res.json();
+      })
+      .then((data: VisionCapability) => {
+        if (cancelled) return;
+        setVisionCapability(data);
+        setVisionWarning(data.can_see_images ? "" : S.imageModelCannotSee);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setVisionCapability(null);
+        setVisionWarning(S.imageCapabilityUnknown);
+      });
+    return () => { cancelled = true; };
+  }, [pendingImages.length, activeModel, S.imageModelCannotSee, S.imageCapabilityUnknown]);
+
+  const sendMessage = async (text?: string, modelOverride?: string, forceWeb?: boolean, baseMessages?: Message[], imagesOverride?: ChatImageDraft[]) => {
+    const fromComposer = text === undefined && imagesOverride === undefined;
+    const imagesForTurn = imagesOverride ?? (fromComposer ? pendingImagesRef.current : []);
     const content = (text ?? input).trim();
     // sendLockRef closes the gap between this check and setIsProcessing(true)
-    // actually committing — without it, a fast double Enter (or key-repeat while
+    // actually committing, without it, a fast double Enter (or key-repeat while
     // holding Enter) can both read isProcessing as still false and fire two
     // concurrent requests for the same question.
-    if (!content || isProcessing || sendLockRef.current) return;
+    if ((!content && imagesForTurn.length === 0) || isProcessing || sendLockRef.current) return;
+    if (imagesForTurn.length > 0) {
+      let capability = visionCapability;
+      if (!capability || capability.model !== migrateModel(modelOverride ?? activeModel)) {
+        try {
+          const capRes = await fetch(`/chat/vision-capability?model=${encodeURIComponent(migrateModel(modelOverride ?? activeModel))}`);
+          if (capRes.ok) capability = await capRes.json();
+        } catch {
+          capability = null;
+        }
+      }
+      if (visionBlocksSend(capability, imagesForTurn.length)) {
+        setVisionWarning(S.imageModelCannotSee);
+        return;
+      }
+    }
     sendLockRef.current = true;
     const modelForRequest = modelOverride ?? activeModel;
+    // A turn with images and nothing typed. Retrying such a turn sends its stored placeholder.
+    const imageOnly = imagesForTurn.length > 0 && (!content || Object.values(UI_STRINGS).some((s) => s.imageAttached === content));
 
     flushSync(() => {
       setInput("");
+      if (fromComposer) setPendingImages([]);
     });
     if (textareaRef.current) textareaRef.current.style.height = "auto";
 
     const base = baseMessages ?? messages;
-    const userMsg: Message = { id: Date.now().toString(), role: "user", content };
+    rememberImagePreviews(imagesForTurn);
+    const userMsg: Message = {
+      id: Date.now().toString(),
+      role: "user",
+      content: content || S.imageAttached,
+      images: persistImageMarkers(imagesForTurn),
+    };
     const nextMessages = [...base, userMsg];
     setMessages(nextMessages);
     userScrolledRef.current = false;
@@ -5322,7 +6238,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           // Wikipedia 403s automated clients even with a browser User-Agent).
           // Falling through to send the raw pasted URL as a bare question used to
           // make Ciel search the knowledge base for "a document about this URL"
-          // instead of reporting the real problem — tell it what actually happened.
+          // instead of reporting the real problem, tell it what actually happened.
           const errData = await browseRes.json().catch(() => ({} as { detail?: string }));
           const reason = errData.detail || "trang từ chối truy cập, có thể do trang chặn truy cập tự động";
           questionToSend = `[Không thể tải trang ${url}: ${reason}. Hãy báo cho người dùng biết lý do cụ thể này, đừng tìm kiếm trong tài liệu nội bộ để thay thế.]\n\n${content}`;
@@ -5334,7 +6250,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       setBrowsePreview(null);
     }
 
-    // Web search mode — call DuckDuckGo and inject results as context
+    // Web search mode, call DuckDuckGo and inject results as context
     isWebSearchActiveRef.current = false;
     webSearchResultsRef.current = [];
     const hasWebIntent = /tìm trên web|trên web|duyệt web|tìm web|tìm trên mạng|trên mạng|tìm kiếm trên|search (the )?web|search online|look (it )?up online|find online|google (it|this)|搜索网络|网上搜|上网搜|搜一下|ウェブで|ネットで調べ|検索して/i.test(content);
@@ -5392,7 +6308,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           }
         }
       } catch {
-        // search failed — send without web context
+        // search failed, send without web context
       }
       setIsWebSearching(false);
     }
@@ -5404,7 +6320,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     let chatId = activeChatId;
     if (!chatId) {
       chatId = Date.now().toString();
-      const fallbackTitle = content.length > 48 ? content.slice(0, 48) + "…" : content;
+      const titleSource = content || S.imageAttached;
+      const fallbackTitle = titleSource.length > 48 ? titleSource.slice(0, 48) + "…" : titleSource;
       const newChatEntry: Chat = { id: chatId, title: fallbackTitle, createdAt: Date.now(), messages: nextMessages };
       setChats((prev) => { const u = [newChatEntry, ...prev]; saveChatsToStorage(u, currentUser?.id); return u; });
       setActiveChatId(chatId);
@@ -5413,7 +6330,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       // AI-generated title is the default; only keep the raw-question fallback
       // (already showing above) if the call errors out or times out.
       const titleChatId = chatId;
-      fetch("/chat/title", {
+      if (content) fetch("/chat/title", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: content, lang: uiLang }),
@@ -5437,7 +6354,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     let finalSources: Source[] = [];
     let finalConfidence: number | null = null;
 
-    // Update messages for the streaming chat — if user has navigated away, update chats store directly
+    // Update messages for the streaming chat, if user has navigated away, update chats store directly
     const updateStreamMsg = (updater: (prev: Message[]) => Message[]) => {
       const cid = streamingChatIdRef.current;
       if (!cid) return;
@@ -5462,7 +6379,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          question: questionToSend,
+          question: imageOnly ? S.imageOnlyQuestion : questionToSend,
           collections: chatScope.type === "selected" ? chatScope.collections : null,
           hybrid: hybridMode,
           model: migrateModel(modelForRequest),
@@ -5470,9 +6387,21 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           chat_notes: (() => { const n = chats.find((c) => c.id === activeChatId)?.notes; return Array.isArray(n) ? n.join("\n") : (n as unknown as string) || ""; })(),
           api_key: getActiveApiKey(migrateModel(modelForRequest)),
           effort: effortMode,
+          ...(imagesForTurn.length ? { images: payloadImages(imagesForTurn), image_only: imageOnly } : {}),
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail: unknown;
+        try { detail = (await res.json())?.detail; } catch { detail = undefined; }
+        const parsed = parseChatErrorDetail(detail);
+        const message = parsed.code
+          ? imageErrorText(parsed.code, IMAGE_ERROR_LABELS(S), S.imageSendFailed)
+          : `HTTP ${res.status}`;
+        const err = new Error(message) as Error & { imageError?: boolean; rateLimited?: boolean };
+        err.imageError = !!parsed.code;
+        err.rateLimited = res.status === 429;
+        throw err;
+      }
 
       const reader = res.body!.getReader();
       const decoder = new TextDecoder();
@@ -5505,7 +6434,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         } else if (ev.type === "step") {
           const s = ev.step as string;
           setProcessingStep(s);
-          setProcessingLabel(getContextualLabel(s, content));
+          setProcessingLabel(getContextualLabel(s, content || S.imageOnlyQuestion));
         } else if (ev.type === "sources") {
           const srcs = ev.sources as Array<{ id: string; content: string; section?: string; similarity: number; filename: string }>;
           setReadingSources(srcs.map((s) => s.filename));
@@ -5567,9 +6496,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         // confidence score catches weak/scattered retrieval, but a well-ranked chunk
         // that's simply off-topic for this specific question still yields a
         // confident-looking score even though the model ends up saying it doesn't
-        // know — so also check whether the answer itself admits that in its own words.
+        // know, so also check whether the answer itself admits that in its own words.
         const _noInfoPattern = /không (có|tìm thấy) (tài liệu|thông tin)|chưa có (tài liệu|thông tin)|không đề cập|no relevant information|no (internal )?document|don'?t have (information|data)|not (mentioned|available|found) in the document/i;
-        const suggestWebSearch = !capturedWebSources && ((finalConfidence !== null && finalConfidence < 0.55) || _noInfoPattern.test(content));
+        const suggestWebSearch = !capturedWebSources && imagesForTurn.length === 0 && ((finalConfidence !== null && finalConfidence < 0.55) || _noInfoPattern.test(content));
         const finalMsg: Message = { id: aiId, role: "assistant", content, sources: capturedWebSources ? [] : finalSources, webSources: capturedWebSources, confidence: finalConfidence, isStreaming: false, suggestWebSearch, model: migrateModel(modelForRequest) };
         return existing
           ? prev.map((m) => m.id === aiId ? finalMsg : m)
@@ -5602,14 +6531,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       if (err instanceof DOMException && err.name === "AbortError") {
         updateStreamMsg((prev) => {
           const existing = prev.find((m) => m.id === aiId);
-          const stoppedNote = "\n\n_Generation stopped._";
+          const stoppedNote = `\n\n_${S.generationStopped}_`;
           // The sources of a stopped answer were never checked, so only the cited ones are kept.
           const cited = finalSources.filter((x) => existing?.content.includes(`[${x.number}]`));
           if (!existing) {
             const stoppedMsg: Message = {
               id: aiId,
               role: "assistant",
-              content: "_Generation stopped before any output._",
+              content: `_${S.generationStoppedEmpty}_`,
             };
             return [...prev, stoppedMsg];
           }
@@ -5620,11 +6549,15 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           );
         });
       } else {
+        const imageFailed = err instanceof Error && (err as Error & { imageError?: boolean }).imageError;
         const errMsg: Message = {
           id: aiId,
           role: "assistant",
-          content: "Something went wrong connecting to the knowledge base. Please try again.",
+          content: imageFailed && err instanceof Error
+            ? err.message
+            : (err as { rateLimited?: boolean }).rateLimited ? S.rateLimited : S.chatFailed,
         };
+        if (imageFailed && err instanceof Error) setImageError(err.message);
         updateStreamMsg((prev) => [...prev, errMsg]);
       }
     } finally {
@@ -5639,10 +6572,16 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const editMessage = (msgId: string, newContent: string) => {
     const idx = messages.findIndex((m) => m.id === msgId);
     if (idx === -1) return;
-    // Drop the edited message and everything after it — sendMessage re-appends
+    // Drop the edited message and everything after it, sendMessage re-appends
     // the edited question as a fresh turn and streams a new answer for it.
     const truncated = messages.slice(0, idx);
-    sendMessage(newContent, undefined, undefined, truncated);
+    const original = messages[idx];
+    const drafts = draftsFromMarkers(original.images);
+    if (original.images?.length && drafts.length !== original.images.length) {
+      addToast(S.imageAttachedReload, "error");
+      return;
+    }
+    sendMessage(newContent, undefined, undefined, truncated, drafts);
   };
 
   const loadChat = (chat: Chat) => {
@@ -5654,6 +6593,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     setActiveSourceId(null);
     userScrolledRef.current = false;
     setShowScrollBtn(false);
+    setSidebarOpen(false);
   };
 
   const newChat = () => {
@@ -5665,7 +6605,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
     setInput("");
     userScrolledRef.current = false;
     setShowScrollBtn(false);
-    // Don't abort ongoing stream — let it complete in background chat
+    setSidebarOpen(false);
+    // Don't abort ongoing stream, let it complete in background chat
   };
 
   const deleteChat = (chatId: string) => {
@@ -5761,14 +6702,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         body: JSON.stringify({ collection: renameRequestTarget.name, new_name: renameRequestNewName.trim() }),
       });
       if (res.ok) {
-        addToast(`Đã gửi yêu cầu đổi tên "${renameRequestTarget.displayName}", chờ admin duyệt`, "success");
+        addToast(S.requestSentRename(renameRequestTarget.displayName), "success");
         setRenameRequestTarget(null);
         setRenameRequestNewName("");
       } else {
-        addToast("Gửi yêu cầu thất bại", "error");
+        addToast(S.requestFailed, "error");
       }
     } catch {
-      addToast("Gửi yêu cầu thất bại", "error");
+      addToast(S.requestFailed, "error");
     } finally {
       setRenameRequestSubmitting(false);
     }
@@ -5782,22 +6723,22 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         body: JSON.stringify({ collection, document_id: documentId, filename }),
       });
       if (res.ok) {
-        addToast(`Đã gửi yêu cầu xóa "${filename || collection.split("/").pop()}", chờ duyệt`, "success");
+        addToast(S.requestSentDelete(filename || collection.split("/").pop() || ""), "success");
       } else {
-        addToast("Gửi yêu cầu thất bại", "error");
+        addToast(S.requestFailed, "error");
       }
     } catch {
-      addToast("Gửi yêu cầu thất bại", "error");
+      addToast(S.requestFailed, "error");
     }
   };
 
   const approveKbRequestAction = async (id: string) => {
     const res = await fetch(`/ingest/rename-requests/${id}/approve`, { method: "POST" });
     if (res.ok) {
-      addToast("Đã duyệt yêu cầu", "success");
+      addToast(S.requestApproved, "success");
       await Promise.all([loadRenameRequests(), fetchCollections(), loadKbDocs()]);
     } else {
-      addToast("Duyệt yêu cầu thất bại", "error");
+      addToast(S.requestApproveFailed, "error");
     }
   };
 
@@ -5809,12 +6750,12 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       body: JSON.stringify({ reason: rejectReason.trim() }),
     });
     if (res.ok) {
-      addToast("Đã từ chối yêu cầu", "success");
+      addToast(S.requestRejected, "success");
       setRejectingRequestId(null);
       setRejectReason("");
       await Promise.all([loadRenameRequests(), fetchCollections(), loadKbDocs()]);
     } else {
-      addToast("Từ chối yêu cầu thất bại", "error");
+      addToast(S.requestRejectFailed, "error");
     }
   };
 
@@ -5840,25 +6781,25 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       };
       blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
     } else if (format === "docx") {
-      blob = buildDocx(title, chat.messages.map((m) => ({ role: m.role, content: m.content, sourceLines: formatSourceLines(m) })));
+      blob = buildDocx(title, chat.messages.map((m) => ({ role: m.role, content: m.content, sourceLines: formatSourceLines(m) })), { you: S.exportYou, sources: S.exportSources });
     } else if (format === "txt") {
       const lines: string[] = [title, `Exported: ${now}`, `Created: ${date}`, ""];
       for (const m of chat.messages) {
-        lines.push(m.role === "user" ? "Bạn:" : "Ciel:", m.content.trim(), "");
+        lines.push(m.role === "user" ? `${S.exportYou}:` : "Ciel:", m.content.trim(), "");
         const srcLines = formatSourceLines(m);
         if (srcLines.length) {
-          lines.push("Nguồn: " + srcLines.join(", "), "");
+          lines.push(`${S.exportSources}: ` + srcLines.join(", "), "");
         }
       }
       blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
     } else {
       const lines: string[] = [`# ${title}`, "", `_Exported: ${now}_`, `_Created: ${date}_`, ""];
       for (const m of chat.messages) {
-        const speaker = m.role === "user" ? "**You**" : "**Ciel**";
+        const speaker = m.role === "user" ? `**${S.exportYou}**` : "**Ciel**";
         lines.push(`${speaker}:`, "", m.content.trim(), "");
         const srcLines = formatSourceLines(m);
         if (srcLines.length) {
-          lines.push("_Sources:_");
+          lines.push(`_${S.exportSources}:_`);
           for (const s of srcLines) lines.push(`- ${s}`);
           lines.push("");
         }
@@ -5900,19 +6841,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   const isEmpty = messages.length === 0 && !isProcessing;
 
   return (
-    <div
-      className="flex h-screen w-screen overflow-hidden"
-      style={{ background: "#121214", fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}
-    >
-      {/* ── Sidebar ── */}
-      <aside
-        className="w-[240px] shrink-0 flex flex-col h-full"
-        style={{
-          background: "rgba(28,28,30,0.85)",
-          backdropFilter: "blur(20px)",
-          borderRight: "1px solid rgba(255,255,255,0.06)",
-        }}
-      >
+    <div className="app-shell">
+      {sidebarOpen && (
+        <button type="button" className="sidebar-backdrop" aria-label={S.closeSidebar} onClick={() => setSidebarOpen(false)} />
+      )}
+      <aside className="app-sidebar" data-open={sidebarOpen ? "true" : "false"}>
         {/* Sidebar top */}
         <div className="px-3 pt-4 pb-2">
           <div className="flex items-center justify-between px-2 mb-3">
@@ -5920,10 +6853,10 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="flex items-center gap-1">
               <button
                 onClick={() => { setShowSearch((s) => !s); setSearchQuery(""); }}
-                className="w-6 h-6 flex items-center justify-center rounded-md transition-colors duration-150"
+                className="ui-icon-btn w-6 h-6"
+                aria-label={S.searchChatsBtn}
+                title={S.searchChatsBtn}
                 style={{ color: showSearch ? "#93c5fd" : "#86868B", background: showSearch ? "rgba(59,130,246,0.1)" : "transparent" }}
-                onMouseEnter={(e) => { if (!showSearch) e.currentTarget.style.color = "#F5F5F7"; }}
-                onMouseLeave={(e) => { if (!showSearch) e.currentTarget.style.color = "#86868B"; }}
               >
                 <Search size={13} />
               </button>
@@ -5931,9 +6864,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 onClick={() => { setChatSelectMode((s) => !s); setSelectedChatIds(new Set()); }}
                 className="w-6 h-6 flex items-center justify-center rounded-md transition-colors duration-150"
                 style={{ color: chatSelectMode ? "#93c5fd" : "#86868B", background: chatSelectMode ? "rgba(59,130,246,0.1)" : "transparent" }}
-                onMouseEnter={(e) => { if (!chatSelectMode) e.currentTarget.style.color = "#F5F5F7"; }}
-                onMouseLeave={(e) => { if (!chatSelectMode) e.currentTarget.style.color = "#86868B"; }}
-                title="Select multiple chats"
+                title={S.selectChats} aria-label={S.selectChats}
               >
                 <ListChecks size={13} />
               </button>
@@ -5946,7 +6877,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Escape") { setShowSearch(false); setSearchQuery(""); } }}
-                placeholder="Search chats…"
+                placeholder={S.searchChats}
                 className="w-full px-2.5 py-1.5 rounded-lg text-[11px] outline-none"
                 style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#c7c7cc" }}
               />
@@ -5955,21 +6886,13 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           {/* New Chat */}
           <button
             onClick={newChat}
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[12px] font-medium transition-all duration-200"
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[12px] font-medium transition-opacity duration-200"
             style={{
               border: "1px solid rgba(255,255,255,0.08)",
               color: "#86868B",
             }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.borderColor = "rgba(59,130,246,0.4)";
-              e.currentTarget.style.color = "#F5F5F7";
-              e.currentTarget.style.boxShadow = "0 0 12px rgba(59,130,246,0.12)";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.borderColor = "rgba(255,255,255,0.08)";
-              e.currentTarget.style.color = "#86868B";
-              e.currentTarget.style.boxShadow = "none";
-            }}
+           
+           
           >
             <Plus size={12} />
             {S.newChat}
@@ -5978,10 +6901,10 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
 
         {chatSelectMode && selectedChatIds.size > 0 && (
           <div className="mx-3 mb-2 px-2.5 py-2 rounded-lg flex items-center justify-between" style={{ background: "rgba(59,130,246,0.08)", border: "1px solid rgba(59,130,246,0.15)" }}>
-            <span className="text-[11px]" style={{ color: "#93c5fd" }}>{selectedChatIds.size} đã chọn</span>
+            <span className="text-[11px]" style={{ color: "#93c5fd" }}>{S.selectedCount(selectedChatIds.size)}</span>
             <div className="flex items-center gap-2">
               <button onClick={() => setSelectedChatIds(new Set())} className="text-[11px] px-2 py-1 rounded-lg" style={{ color: "#86868B" }}>
-                Bỏ chọn
+                {S.clearSelection}
               </button>
               <button
                 onClick={() => setBulkDeletingChats(true)}
@@ -5989,7 +6912,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}
               >
                 <Trash2 size={11} />
-                Xóa đã chọn
+                {S.deleteSelected}
               </button>
             </div>
           </div>
@@ -6004,7 +6927,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               ))}
             </div>
           ) : chats.length === 0 ? (
-            <p className="text-center text-[11px] py-4" style={{ color: "rgba(134,134,139,0.4)" }}>No chats yet</p>
+            <p className="text-center text-[11px] py-4" style={{ color: "var(--muted-foreground)" }}>{S.noChatsYet}</p>
           ) : (
             (["pinned", "today", "week", "older"] as const).map((group) => {
               const sq = searchQuery.trim().toLowerCase();
@@ -6048,19 +6971,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             loadChat(chat);
                           }
                         }}
-                        className="flex-1 min-w-0 text-left px-2.5 py-2 rounded-lg transition-all duration-150"
+                        className="flex-1 min-w-0 text-left px-2.5 py-2 rounded-lg transition-opacity duration-150"
                         style={{
                           paddingRight: chatSelectMode ? 10 : 48,
                           background: activeChatId === chat.id ? "rgba(59,130,246,0.1)" : "transparent",
                           border: activeChatId === chat.id ? "1px solid rgba(59,130,246,0.15)" : "1px solid transparent",
-                        }}
-                        onMouseEnter={(e) => {
-                          if (activeChatId !== chat.id)
-                            e.currentTarget.style.background = "rgba(255,255,255,0.04)";
-                        }}
-                        onMouseLeave={(e) => {
-                          if (activeChatId !== chat.id)
-                            e.currentTarget.style.background = "transparent";
                         }}
                       >
                         <p className="text-[12px] font-medium flex items-center gap-1.5" title={chat.title}
@@ -6075,7 +6990,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             onClick={(e) => { e.stopPropagation(); togglePinChat(chat.id); }}
                             className={`absolute right-6 top-1/2 -translate-y-1/2 ${chat.pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"} transition-opacity p-1 rounded`}
                             style={{ color: chat.pinned ? "#fbbf24" : "#86868B" }}
-                            title={chat.pinned ? "Unpin" : "Pin"}
+                            title={chat.pinned ? S.unpinChat : S.pinChat} aria-label={chat.pinned ? S.unpinChat : S.pinChat}
                           >
                             <span style={{ fontSize: 11 }}>★</span>
                           </button>
@@ -6083,7 +6998,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                               onClick={(e) => { e.stopPropagation(); setDeletingChatId(chat.id); }}
                               className="absolute right-1.5 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded"
                               style={{ color: "#ef4444" }}
-                              title="Delete"
+                              title={S.deleteChat} aria-label={S.deleteChat}
                             >
                               <X size={11} />
                             </button>
@@ -6115,7 +7030,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 onClick={() => { setRenameRequestsOpen(true); loadRenameRequests(); }}
                 className="p-1 rounded opacity-50 hover:opacity-100 transition-opacity relative"
-                title="Yêu cầu đổi tên"
+                title={S.renameRequests} aria-label={S.renameRequests}
               >
                 <Inbox size={10} style={{ color: "#86868B" }} />
                 {renameRequests.filter((r) => r.status === "pending").length > 0 && (
@@ -6127,10 +7042,10 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   </span>
                 )}
               </button>
-              <button onClick={() => { setAddingFolder(true); setNewFolderName(""); }} className="p-1 rounded opacity-50 hover:opacity-100 transition-opacity" title="New folder">
+              <button onClick={() => { setAddingFolder(true); setNewFolderName(""); }} className="p-1 rounded opacity-50 hover:opacity-100 transition-opacity" title={S.newFolder} aria-label={S.newFolder}>
                 <Plus size={10} style={{ color: "#86868B" }} />
               </button>
-              <button onClick={() => { loadKbDocs(); fetchCollections(); }} className="p-1 rounded opacity-40 hover:opacity-100 transition-opacity" title="Refresh">
+              <button onClick={() => { loadKbDocs(); fetchCollections(); }} className="p-1 rounded opacity-40 hover:opacity-100 transition-opacity" title={S.refreshKb} aria-label={S.refreshKb}>
                 <RefreshCw size={10} style={{ color: "#86868B" }} className={kbLoading ? "animate-spin" : ""} />
               </button>
             </div>
@@ -6147,7 +7062,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             ) : Object.keys(folderMap).length === 0 ? (
               <div className="flex flex-col items-center justify-center py-5 gap-1">
                 <Database size={18} style={{ color: "rgba(134,134,139,0.2)" }} />
-                <p className="text-[10px]" style={{ color: "rgba(134,134,139,0.35)" }}>{S.noFiles}</p>
+                <p className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>{S.noFiles}</p>
               </div>
             ) : folderGroups.map((entry) => {
                 if (entry.kind === "flat") {
@@ -6158,8 +7073,6 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   <div key={entry.name} className="mb-0.5">
                     <div
                       className="group/folder flex items-center gap-1.5 px-2 py-1.5 rounded-lg"
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.04)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <button
                         onClick={() => setExpandedFolders((prev) => {
@@ -6198,23 +7111,23 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           {entry.name}
                         </span>
                       )}
-                      <span className="text-[9px] flex-shrink-0" style={{ color: "rgba(134,134,139,0.4)" }}>{entry.totalCount}</span>
+                      <span className="text-[9px] flex-shrink-0" style={{ color: "var(--muted-foreground)" }}>{entry.totalCount}</span>
                       {confirmingDelete === entry.name ? (
                         <div className="flex items-center gap-1 flex-shrink-0">
-                          <span className="text-[9px]" style={{ color: "#f87171" }}>Xóa cả?</span>
+                          <span className="text-[9px]" style={{ color: "#f87171" }}>{S.deleteFolderGroupConfirm}</span>
                           <button
                             onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); requestKbDelete(() => deleteFolderGroup(entry.children.map((c) => c.fullName))); }}
                             className="px-1.5 py-0.5 rounded text-[9px] font-medium"
                             style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}
                           >
-                            Có
+                            {S.yes}
                           </button>
                           <button
                             onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); }}
                             className="px-1.5 py-0.5 rounded text-[9px]"
                             style={{ color: "#86868B", border: "1px solid rgba(255,255,255,0.1)" }}
                           >
-                            Không
+                            {S.no}
                           </button>
                         </div>
                       ) : (
@@ -6224,9 +7137,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             onClick={(e) => { e.stopPropagation(); setRenamingFolder(entry.name); setRenameValue(entry.name); }}
                             className="p-0.5 rounded opacity-0 group-hover/folder:opacity-100 flex-shrink-0"
                             style={{ color: "#86868B" }}
-                            title="Rename entire folder"
-                            onMouseEnter={(e) => { e.currentTarget.style.color = "#c7c7cc"; (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.06)"; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                            title={S.renameEntireFolder} aria-label={S.renameEntireFolder}
+                           
+                           
                           >
                             <Pencil size={9} />
                           </button>
@@ -6236,9 +7149,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             onClick={(e) => { e.stopPropagation(); setConfirmingDelete(entry.name); }}
                             className="p-0.5 rounded opacity-0 group-hover/folder:opacity-100 flex-shrink-0"
                             style={{ color: "#86868B" }}
-                            title="Delete entire folder"
-                            onMouseEnter={(e) => { e.currentTarget.style.color = "#f87171"; (e.currentTarget as HTMLElement).style.background = "rgba(239,68,68,0.1)"; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+                            title={S.deleteEntireFolder} aria-label={S.deleteEntireFolder}
+                           
+                           
                           >
                             <Trash2 size={9} />
                           </button>
@@ -6258,7 +7171,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         {uploadJobs.length > 0 && (
           <div className="max-h-[140px] overflow-y-auto scrollbar-hide shrink-0"
             style={{ borderTop: "1px solid rgba(255,255,255,0.05)" }}>
-            {uploadJobs.slice(-4).reverse().map((j) => <JobBadge key={j.jobId} job={j} onCancel={() => cancelJob(j.jobId)} />)}
+            {uploadJobs.slice(-4).reverse().map((j) => <JobBadge key={j.jobId} job={j} uiLang={uiLang} onCancel={() => cancelJob(j.jobId)} />)}
           </div>
         )}
 
@@ -6281,97 +7194,73 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
           />
         </div>
 
-        {/* Sidebar footer */}
-        <div
-          className="px-4 py-2 text-center shrink-0"
-          style={{ borderTop: "1px solid rgba(255,255,255,0.04)" }}
-        >
-          <p className="text-[10px]" style={{ color: "rgba(134,134,139,0.45)" }}>
-            Copyright © aansensei
-          </p>
-        </div>
       </aside>
 
       {/* ── Main ── */}
       <div className="flex-1 flex flex-col h-full min-w-0">
         {/* Header */}
         <header
-          className="shrink-0 flex items-center justify-between px-6 h-14"
+          className="shrink-0 flex items-center justify-between gap-2 px-3 md:px-6 h-14"
           style={{ borderBottom: "1px solid rgba(255,255,255,0.05)" }}
         >
-          <div className="flex items-center gap-3">
-            <Logo />
-            {/* Mode toggle */}
+          <div className="flex items-center gap-2 md:gap-3 min-w-0">
+            <button
+              type="button"
+              className="mobile-nav-btn ui-icon-btn w-8 h-8"
+              aria-label={S.openSidebar}
+              onClick={() => setSidebarOpen(true)}
+            >
+              <Menu size={16} />
+            </button>
             <div
-              className="flex items-center rounded-full p-0.5"
-              style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.09)" }}
+              className="flex items-center p-0.5"
+              style={{ background: "rgba(255,255,255,0.05)", border: "1px solid var(--border)", borderRadius: "var(--radius-control)" }}
             >
               <button
                 onClick={() => setMode("chat")}
-                className="flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-medium transition-all duration-200"
+                className="flex items-center gap-1 px-2 md:px-3 py-1 text-[11px] font-medium whitespace-nowrap"
                 style={{
-                  background: mode === "chat" ? "#1C1C1E" : "transparent",
-                  color: mode === "chat" ? "#F5F5F7" : "rgba(134,134,139,0.6)",
-                  boxShadow: mode === "chat" ? "0 1px 4px rgba(0,0,0,0.35)" : "none",
+                  background: mode === "chat" ? "var(--secondary)" : "transparent",
+                  color: mode === "chat" ? "var(--foreground)" : "var(--muted-foreground)",
+                  borderRadius: "var(--radius-control)",
                 }}
               >
-                💬 {S.chatModeLabel}
+                <MessageSquare size={12} /> {S.chatModeLabel}
               </button>
               <button
                 onClick={() => setMode("translate")}
-                className="flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-medium transition-all duration-200"
+                className="flex items-center gap-1 px-2 md:px-3 py-1 text-[11px] font-medium whitespace-nowrap"
                 style={{
-                  background: mode === "translate" ? "#1C1C1E" : "transparent",
-                  color: mode === "translate" ? "#F5F5F7" : "rgba(134,134,139,0.6)",
-                  boxShadow: mode === "translate" ? "0 1px 4px rgba(0,0,0,0.35)" : "none",
+                  background: mode === "translate" ? "var(--secondary)" : "transparent",
+                  color: mode === "translate" ? "var(--foreground)" : "var(--muted-foreground)",
+                  borderRadius: "var(--radius-control)",
                 }}
               >
-                🇯🇵 {S.translateModeLabel}
+                <Languages size={12} /> {S.translateModeLabel}
               </button>
             </div>
             {mode === "chat" && activeChat && (
               <>
-                <span style={{ color: "rgba(255,255,255,0.15)" }}>/</span>
-                <span className="text-[13px] truncate max-w-[220px]" style={{ color: "#86868B" }}>
+                <span className="max-md:hidden" style={{ color: "rgba(255,255,255,0.15)" }}>/</span>
+                <span className="text-[13px] truncate max-w-[220px] max-md:hidden" style={{ color: "#86868B" }}>
                   {activeChat.title}
                 </span>
               </>
             )}
           </div>
-          <div className="flex items-center gap-2.5">
-            <button
-              onClick={newChat}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-all duration-250"
-              style={{
-                border: "1px solid rgba(255,255,255,0.1)",
-                color: "#86868B",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = "#3B82F6";
-                e.currentTarget.style.color = "#F5F5F7";
-                e.currentTarget.style.boxShadow = "0 0 14px rgba(59,130,246,0.2)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)";
-                e.currentTarget.style.color = "#86868B";
-                e.currentTarget.style.boxShadow = "none";
-              }}
-            >
-              <Plus size={12} />
-              {S.newChat}
-            </button>
+          <div className="flex items-center gap-2 md:gap-2.5 min-w-0">
             {activeChatId && messages.length > 0 && (
               <div className="relative" ref={exportMenuRef}>
                 <button
                   onClick={() => setExportMenuOpen((o) => !o)}
                   title={S.exportTitle}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-opacity"
                   style={{ border: "1px solid rgba(255,255,255,0.1)", color: "#86868B" }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = "rgba(59,130,246,0.4)"; e.currentTarget.style.color = "#F5F5F7"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = "#86868B"; }}
+                 
+                 
                 >
                   <Upload size={12} style={{ transform: "rotate(180deg)" }} />
-                  {S.exportBtn}
+                  <span className="max-md:hidden">{S.exportBtn}</span>
                   <ChevronDown size={10} />
                 </button>
                 {exportMenuOpen && (
@@ -6388,13 +7277,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                       <button
                         key={opt.fmt}
                         onClick={() => exportActiveChat(opt.fmt)}
-                        className="w-full flex items-center justify-between px-3 py-2 text-[11px] transition-colors text-left"
+                        className="ui-menu-item w-full flex items-center justify-between px-3 py-2 text-[11px] text-left"
                         style={{ color: "#c7c7cc" }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                       >
                         <span>{opt.label}</span>
-                        <span className="text-[10px] font-mono" style={{ color: "#52525b" }}>{opt.ext}</span>
+                        <span className="text-[10px] font-mono" style={{ color: "var(--muted-foreground)" }}>{opt.ext}</span>
                       </button>
                     ))}
                   </div>
@@ -6405,19 +7292,19 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="relative" ref={modelMenuRef}>
               <button
                 onClick={() => { setModelMenuOpen((o) => !o); setModelSettingsOpen(false); }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-opacity"
                 style={{
                   border: "1px solid rgba(255,255,255,0.1)",
                   color: "#86868B",
                   background: modelMenuOpen ? "rgba(255,255,255,0.06)" : "transparent",
                 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "rgba(255,255,255,0.2)"; e.currentTarget.style.color = "#d1d1d6"; }}
-                onMouseLeave={(e) => { if (!modelMenuOpen) { e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = "#86868B"; } }}
               >
-                <Cpu size={11} />
-                {MODELS.find((m) => m.id === activeModel)?.label
-                  ?? orModels.find((m) => m.id === activeModel)?.label
-                  ?? (activeModel.includes("/") ? activeModel.split("/")[1].replace(/:free$/, "").split("-").slice(0,3).join(" ") : activeModel)}
+                <Cpu size={11} className="shrink-0" />
+                <span className="truncate max-w-[76px] md:max-w-none">
+                  {MODELS.find((m) => m.id === activeModel)?.label
+                    ?? orModels.find((m) => m.id === activeModel)?.label
+                    ?? (activeModel.includes("/") ? activeModel.split("/")[1].replace(/:free$/, "").split("-").slice(0,3).join(" ") : activeModel)}
+                </span>
                 <ChevronDown size={10} />
               </button>
               {modelMenuOpen && (
@@ -6429,7 +7316,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     {modelMenuView === "providers" && (
                       <div className="px-1 py-1.5">
                         <div className="px-3 py-2">
-                          <p className="text-[9px] font-semibold tracking-wider uppercase" style={{ color: "rgba(134,134,139,0.5)" }}>{S.selectApiProvider}</p>
+                          <p className="text-[9px] font-semibold tracking-wider uppercase" style={{ color: "var(--muted-foreground)" }}>{S.selectApiProvider}</p>
                         </div>
                         {[
                           { id: "ollama",     label: "Local · Ollama" },
@@ -6456,13 +7343,13 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                 background: isCurrent ? "rgba(59,130,246,0.12)" : "transparent",
                                 color: isCurrent ? "#93c5fd" : "#c7c7cc",
                               }}
-                              onMouseEnter={(e) => { if (!isCurrent) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
-                              onMouseLeave={(e) => { if (!isCurrent) e.currentTarget.style.background = "transparent"; }}
+                             
+                             
                             >
                               <span>{prov.label}</span>
                               <div className="flex items-center gap-1.5">
                                 {hasServerKey && !hasLocalKey && (
-                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full" style={{ background: "rgba(16,185,129,0.15)", color: "#34d399", border: "1px solid rgba(16,185,129,0.25)" }}>via .env</span>
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full" style={{ background: "rgba(16,185,129,0.15)", color: "#34d399", border: "1px solid rgba(16,185,129,0.25)" }}>{S.viaEnv}</span>
                                 )}
                                 {hasLocalKey && (
                                   <span className="w-1.5 h-1.5 rounded-full" style={{ background: "#10b981" }} />
@@ -6478,8 +7365,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     {modelMenuView === "ollama" && (
                       <div className="px-1 py-1.5">
                         <div className="px-3 py-2 flex items-center justify-between" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)", marginBottom: 4 }}>
-                          <button onClick={() => setModelMenuView("providers")} className="text-[9px] transition-colors" style={{ color: "rgba(134,134,139,0.6)" }} onMouseEnter={(e) => e.currentTarget.style.color = "#fff"} onMouseLeave={(e) => e.currentTarget.style.color = "rgba(134,134,139,0.6)"}>{S.back}</button>
-                          <span className="text-[9px] font-semibold uppercase" style={{ color: "rgba(134,134,139,0.5)" }}>Ollama</span>
+                          <button onClick={() => setModelMenuView("providers")} className="text-[9px] transition-colors" style={{ color: "rgba(134,134,139,0.6)" }}>{S.back}</button>
+                          <span className="text-[9px] font-semibold uppercase" style={{ color: "var(--muted-foreground)" }}>Ollama</span>
                         </div>
                         {LOCAL_MODELS.map((m) => {
                           const notInstalled = ollamaModels.length > 0 && !ollamaModels.some((n) => n === m.id || n.startsWith(m.id.split(":")[0]));
@@ -6487,13 +7374,13 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             <button
                               key={m.id}
                               onClick={() => { setActiveModel(m.id); localStorage.setItem("chatrag_model", m.id); setModelMenuOpen(false); }}
-                              className="w-full flex items-center justify-between px-3 py-2 text-[11px] transition-colors text-left"
+                              className="ui-menu-item w-full flex items-center justify-between px-3 py-2 text-[11px] text-left"
                               style={{
                                 background: activeModel === m.id ? "rgba(59,130,246,0.12)" : "transparent",
                                 color: activeModel === m.id ? "#93c5fd" : "#c7c7cc",
                               }}
-                              onMouseEnter={(e) => { if (activeModel !== m.id) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
-                              onMouseLeave={(e) => { if (activeModel !== m.id) e.currentTarget.style.background = "transparent"; }}
+                             
+                             
                             >
                               <span className="font-medium">{m.label}</span>
                               {notInstalled
@@ -6517,8 +7404,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                         return (
                           <div className="px-3 py-3" onMouseDown={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-between mb-2">
-                              <button onClick={() => setModelMenuView("providers")} className="text-[9px] transition-colors" style={{ color: "rgba(134,134,139,0.6)" }} onMouseEnter={(e) => e.currentTarget.style.color = "#fff"} onMouseLeave={(e) => e.currentTarget.style.color = "rgba(134,134,139,0.6)"}>{S.back}</button>
-                              <span className="text-[9px] font-semibold uppercase" style={{ color: "rgba(134,134,139,0.5)" }}>{info.label} Key</span>
+                              <button onClick={() => setModelMenuView("providers")} className="text-[9px] transition-colors" style={{ color: "rgba(134,134,139,0.6)" }}>{S.back}</button>
+                              <span className="text-[9px] font-semibold uppercase" style={{ color: "var(--muted-foreground)" }}>{info.label} Key</span>
                             </div>
                             <p className="text-[10px] mb-1.5" style={{ color: "rgba(134,134,139,0.7)" }}>{S.enterApiKeyFor(info.label)}</p>
                             <div className="relative mb-2">
@@ -6554,16 +7441,16 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                   addToast(S.pleaseEnterApiKey, "error");
                                 }
                               }}
-                              className="w-full py-1.5 rounded-lg text-[10px] font-semibold transition-all"
+                              className="w-full py-1.5 rounded-lg text-[10px] font-semibold transition-opacity"
                               style={{
-                                background: info.key.trim() ? "linear-gradient(135deg, #0A66C2, #3B82F6)" : "rgba(255,255,255,0.04)",
+                                background: info.key.trim() ? "var(--primary)" : "rgba(255,255,255,0.04)",
                                 color: info.key.trim() ? "#fff" : "rgba(134,134,139,0.4)",
                                 cursor: info.key.trim() ? "pointer" : "not-allowed",
                               }}
                             >
                               {S.saveAndContinue}
                             </button>
-                            <p className="text-[9px] mt-2 text-center" style={{ color: "rgba(134,134,139,0.4)" }}>
+                            <p className="text-[9px] mt-2 text-center" style={{ color: "var(--muted-foreground)" }}>
                               {S.getKeyAt} <a href={`https://${info.link}`} target="_blank" rel="noreferrer" className="underline hover:text-white transition-colors">{info.link}</a>
                             </p>
                           </div>
@@ -6575,22 +7462,22 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                         <div className="px-1 py-1.5 flex flex-col h-full justify-between">
                           <div>
                             <div className="px-3 py-2 flex items-center justify-between" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)", marginBottom: 4 }}>
-                              <button onClick={() => setModelMenuView("providers")} className="text-[9px] transition-colors" style={{ color: "rgba(134,134,139,0.6)" }} onMouseEnter={(e) => e.currentTarget.style.color = "#fff"} onMouseLeave={(e) => e.currentTarget.style.color = "rgba(134,134,139,0.6)"}>{S.back}</button>
+                              <button onClick={() => setModelMenuView("providers")} className="text-[9px] transition-colors" style={{ color: "rgba(134,134,139,0.6)" }}>{S.back}</button>
                               {modelMenuView === "openrouter" && orLoading
-                                ? <span className="text-[9px]" style={{ color: "rgba(134,134,139,0.5)" }}>{S.loadingDots}</span>
+                                ? <span className="text-[9px]" style={{ color: "var(--muted-foreground)" }}>{S.loadingDots}</span>
                                 : <span className="text-[9px] font-semibold uppercase text-green-400">{S.connectedLabel}</span>}
                             </div>
                             {displayModels.map((m) => (
                               <button
                                 key={m.id}
                                 onClick={() => { setActiveModel(m.id); localStorage.setItem("chatrag_model", m.id); setModelMenuOpen(false); }}
-                                className="w-full flex items-center justify-between px-3 py-2 text-[11px] transition-colors text-left"
+                                className="ui-menu-item w-full flex items-center justify-between px-3 py-2 text-[11px] text-left"
                                 style={{
                                   background: activeModel === m.id ? "rgba(59,130,246,0.12)" : "transparent",
                                   color: activeModel === m.id ? "#93c5fd" : "#c7c7cc",
                                 }}
-                                onMouseEnter={(e) => { if (activeModel !== m.id) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
-                                onMouseLeave={(e) => { if (activeModel !== m.id) e.currentTarget.style.background = "transparent"; }}
+                               
+                               
                               >
                                 <span className="font-medium">{m.label}</span>
                                 <span className="text-[10px]" style={{ color: "rgba(134,134,139,0.6)" }}>{m.note}</span>
@@ -6602,8 +7489,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                               onClick={() => setEditingProviderKey(modelMenuView)}
                               className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[9px] transition-colors"
                               style={{ color: "rgba(134,134,139,0.55)" }}
-                              onMouseEnter={(e) => e.currentTarget.style.color = "#fff"}
-                              onMouseLeave={(e) => e.currentTarget.style.color = "rgba(134,134,139,0.55)"}
+                             
+                             
                             >
                               <Settings size={9} />
                               {S.changeApiKey}
@@ -6621,16 +7508,13 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 ref={avatarBtnRef}
                 onClick={() => setProfileOpen((o) => !o)}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold transition-all"
+                className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold transition-opacity"
                 style={{
-                  background: memParticles.length > 0
-                    ? "linear-gradient(135deg, #7c3aed, #3B82F6)"
-                    : "linear-gradient(135deg, #0A66C2, #3B82F6)",
+                  background: "var(--primary)",
                   color: "#fff",
-                  outline: profileOpen ? "2px solid rgba(59,130,246,0.5)" : memParticles.length > 0 ? "2px solid rgba(124,58,237,0.6)" : "none",
-                  transition: "background 0.4s, outline 0.4s",
+                  outline: profileOpen ? "2px solid var(--primary)" : "none",
                 }}
-                title="Profile"
+                title={S.profile} aria-label={S.profile}
               >
                 A
               </button>
@@ -6642,7 +7526,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   <div className="px-4 py-3" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold shrink-0"
-                        style={{ background: "linear-gradient(135deg, #0A66C2, #3B82F6)", color: "#fff" }}>
+                        style={{ background: "var(--primary)", color: "#fff" }}>
                         {(currentUser?.email || "?")[0].toUpperCase()}
                       </div>
                       <div className="min-w-0">
@@ -6654,30 +7538,24 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   <div className="px-2 py-1.5">
                     <button
                       onClick={() => { setProfileOpen(false); setKbBrowserOpen(true); setKbBrowserFolder(null); setKbBrowserSearch(""); }}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
+                      className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
                       style={{ color: "#c7c7cc" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <Database size={12} style={{ color: "#86868B" }} />
                       {S.knowledgeBase}: {S.kbDocs(kbDocs.length)}
                     </button>
                     <button
                       onClick={() => { setProfileOpen(false); setMemoryPanelOpen(true); refreshMemories(); }}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
+                      className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
                       style={{ color: "#c7c7cc" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
-                      <Sparkles size={12} style={{ color: "#86868B" }} />
+                      <Bookmark size={12} style={{ color: "#86868B" }} />
                       {S.memory}: {S.memoryItems(memories.length)}
                     </button>
                     <button
                       onClick={() => setLangMenuOpen((o) => !o)}
                       className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
                       style={{ color: "#c7c7cc" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <div className="flex items-center gap-2.5">
                         <Globe size={12} style={{ color: "#86868B" }} />
@@ -6691,10 +7569,10 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           <button
                             key={code}
                             onClick={() => { handleSetLang(code); setLangMenuOpen(false); }}
-                            className="w-full flex items-center justify-between px-3 py-2 text-[11px] transition-colors text-left"
+                            className="ui-menu-item w-full flex items-center justify-between px-3 py-2 text-[11px] text-left"
                             style={{ color: uiLang === code ? "#f5f5f7" : "#86868B" }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                           
+                           
                           >
                             <span>{label}</span>
                             {uiLang === code && <Check size={11} style={{ color: "#c7c7cc" }} />}
@@ -6705,10 +7583,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     {currentUser?.role === "admin" && (
                       <button
                         onClick={() => { setProfileOpen(false); setUserMgmtOpen(true); setUserMgmtError(""); refreshUserList(); }}
-                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
+                        className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
                         style={{ color: "#c7c7cc" }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                       >
                         <Users size={12} style={{ color: "#86868B" }} />
                         {S.userMgmtBtn}
@@ -6717,38 +7593,48 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     {currentUser?.role === "admin" && (
                       <button
                         onClick={() => { setProfileOpen(false); setAuditOpen(true); setAuditFilterUser(""); loadAudit(); }}
-                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
+                        className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
                         style={{ color: "#c7c7cc" }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                       >
                         <BarChart3 size={12} style={{ color: "#86868B" }} />
                         {S.auditBtn}
                       </button>
                     )}
                     <button
+                      onClick={() => { setProfileOpen(false); setChangePasswordOpen(true); }}
+                      className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
+                      style={{ color: "#c7c7cc" }}
+                    >
+                      <KeyRound size={12} style={{ color: "#86868B" }} />
+                      {S.changePasswordTitle}
+                    </button>
+                    <button
+                      onClick={() => { setProfileOpen(false); setSessionsOpen(true); }}
+                      className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
+                      style={{ color: "#c7c7cc" }}
+                    >
+                      <Monitor size={12} style={{ color: "#86868B" }} />
+                      {S.sessionsBtn}
+                    </button>
+                    <button
                       onClick={() => { setProfileOpen(false); setClearDataConfirmOpen(true); setClearDataPassword(""); setClearDataError(""); }}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
+                      className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
                       style={{ color: "#f87171" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(248,113,113,0.08)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <RefreshCw size={12} />
                       {S.clearData}
                     </button>
                     <button
                       onClick={() => { setProfileOpen(false); onLogout(); }}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-colors text-left"
+                      className="ui-menu-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] text-left"
                       style={{ color: "#c7c7cc" }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <LogOut size={12} style={{ color: "#86868B" }} />
                       {S.logoutBtn}
                     </button>
                   </div>
                   <div className="px-4 py-2" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
-                    <p className="text-[9px]" style={{ color: "rgba(134,134,139,0.4)" }}>chatRAG · aansensei</p>
+                    <p className="text-[9px]" style={{ color: "var(--muted-foreground)" }}>chatRAG · aansensei</p>
                   </div>
                 </div>
               )}
@@ -6784,8 +7670,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               {/* Header */}
               <div className="px-5 py-4 flex items-center justify-between" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
                 <div className="flex items-center gap-2">
-                  <Sparkles size={14} style={{ color: "#a78bfa" }} />
-                  <h2 className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>Memory</h2>
+                  <Bookmark size={14} style={{ color: "var(--primary)" }} />
+                  <h2 className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>{S.memory}</h2>
                 </div>
                 <button onClick={() => setMemoryPanelOpen(false)} className="p-1 rounded hover:bg-white/5">
                   <XIcon size={14} style={{ color: "#86868B" }} />
@@ -6800,9 +7686,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     onClick={() => setMemoryTab(tab)}
                     className="px-3 py-1.5 rounded-t text-[11px] font-medium transition-colors"
                     style={{
-                      background: memoryTab === tab ? "rgba(139,92,246,0.15)" : "transparent",
-                      color: memoryTab === tab ? "#a78bfa" : "#86868B",
-                      borderBottom: memoryTab === tab ? "2px solid #a78bfa" : "2px solid transparent",
+                      background: memoryTab === tab ? "rgba(59,130,246,0.15)" : "transparent",
+                      color: memoryTab === tab ? "var(--primary)" : "var(--muted-foreground)",
+                      borderBottom: memoryTab === tab ? "2px solid var(--primary)" : "2px solid transparent",
                     }}
                   >
                     {tab === "global" ? S.globalMemory(memories.length) : S.chatMemory}
@@ -6815,7 +7701,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 <>
                   <div className="px-5 py-3" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
                     <p className="text-[10px] mb-2" style={{ color: "#86868B" }}>
-                      Ciel sẽ luôn nhớ những điều này trong <strong style={{ color: "#c7c7cc" }}>mọi cuộc trò chuyện</strong>. Paste prompt dài cũng được.
+                      {S.memoryHint}
                     </p>
                     <div className="flex gap-2 items-start">
                       <textarea
@@ -6831,7 +7717,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                         disabled={!newMemory.trim()}
                         className="px-3 py-2 rounded-lg text-[11px] font-medium shrink-0"
                         style={{
-                          background: newMemory.trim() ? "linear-gradient(135deg, #8b5cf6, #6366f1)" : "rgba(255,255,255,0.04)",
+                          background: newMemory.trim() ? "var(--primary)" : "rgba(255,255,255,0.04)",
                           color: newMemory.trim() ? "#fff" : "#52525b",
                           cursor: newMemory.trim() ? "pointer" : "not-allowed",
                         }}
@@ -6842,13 +7728,13 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   </div>
                   <div className="flex-1 overflow-y-auto scrollbar-hide px-3 py-2">
                     {memories.length === 0 ? (
-                      <p className="text-center py-8 text-[11px]" style={{ color: "#52525b" }}>
+                      <p className="text-center py-8 text-[11px]" style={{ color: "var(--muted-foreground)" }}>
                         Chưa có memory nào. Thêm thông tin trên để Ciel ghi nhớ.
                       </p>
                     ) : (
                       memories.map((m) => (
                         <div key={m.id} className="group flex items-start gap-2 px-3 py-2 rounded-lg hover:bg-white/5">
-                          <Sparkles size={10} className="mt-1 shrink-0" style={{ color: "#a78bfa" }} />
+                          <Bookmark size={10} className="mt-1 shrink-0" style={{ color: "var(--primary)" }} />
                           <p className="flex-1 text-[12px] leading-relaxed" style={{ color: "#d1d1d6", whiteSpace: "pre-wrap" }}>{m.content}</p>
                           <button onClick={() => deleteMemory(m.id)} className="opacity-0 group-hover:opacity-100 p-1 rounded transition-opacity">
                             <Trash2 size={11} style={{ color: "#f87171" }} />
@@ -6873,7 +7759,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 return (
                   <div className="flex-1 overflow-y-auto scrollbar-hide px-3 py-3">
                     {noteChats.length === 0 ? (
-                      <p className="text-center py-8 text-[11px]" style={{ color: "#52525b" }}>
+                      <p className="text-center py-8 text-[11px]" style={{ color: "var(--muted-foreground)" }}>
                         {S.noChatsForNotes}
                       </p>
                     ) : (
@@ -6893,13 +7779,13 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                 {isOpen ? <ChevronDown size={12} style={{ color: "#86868B" }} /> : <ChevronRight size={12} style={{ color: "#86868B" }} />}
                                 <span className="text-[12px] truncate" style={{ color: "#f5f5f7" }}>{chat.title || S.newChat}</span>
                                 {isActive && (
-                                  <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "rgba(139,92,246,0.15)", color: "#a78bfa" }}>
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "rgba(59,130,246,0.15)", color: "var(--primary)" }}>
                                     {S.activeChatBadge}
                                   </span>
                                 )}
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
-                                <span className="text-[10px]" style={{ color: "#52525b" }}>{S.noteCount(notes.length)}</span>
+                                <span className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>{S.noteCount(notes.length)}</span>
                                 <button
                                   onClick={(e) => { e.stopPropagation(); clearChatNotes(chat.id); }}
                                   className="p-1 rounded hover:bg-white/10"
@@ -6914,7 +7800,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                 <div className="mb-3">
                                   <p className="text-[10px] font-medium mb-1.5" style={{ color: "#86868B" }}>{S.chatConversation}</p>
                                   {questions.length === 0 ? (
-                                    <p className="text-[11px]" style={{ color: "#52525b" }}>{S.noQuestionsYet}</p>
+                                    <p className="text-[11px]" style={{ color: "var(--muted-foreground)" }}>{S.noQuestionsYet}</p>
                                   ) : (
                                     <div className="flex flex-col gap-1">
                                       {questions.map((m) => (
@@ -6926,11 +7812,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                 <div>
                                   <p className="text-[10px] font-medium mb-1.5" style={{ color: "#86868B" }}>{S.chatNotes}</p>
                                   {notes.length === 0 ? (
-                                    <p className="text-[11px] mb-2" style={{ color: "#52525b" }}>{S.noNotesYet}</p>
+                                    <p className="text-[11px] mb-2" style={{ color: "var(--muted-foreground)" }}>{S.noNotesYet}</p>
                                   ) : (
                                     notes.map((note, idx) => (
                                       <div key={idx} className="group flex items-start gap-2 px-2 py-1.5 rounded hover:bg-white/5">
-                                        <Sparkles size={10} className="mt-0.5 shrink-0" style={{ color: "#a78bfa" }} />
+                                        <Bookmark size={10} className="mt-0.5 shrink-0" style={{ color: "var(--primary)" }} />
                                         <p className="flex-1 text-[11px] leading-relaxed" style={{ color: "#d1d1d6", whiteSpace: "pre-wrap" }}>{note}</p>
                                         <button onClick={() => deleteChatNote(chat.id, idx)} className="opacity-0 group-hover:opacity-100 p-1 rounded transition-opacity">
                                           <Trash2 size={10} style={{ color: "#f87171" }} />
@@ -6953,7 +7839,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                       disabled={!noteInput.trim()}
                                       className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium shrink-0"
                                       style={{
-                                        background: noteInput.trim() ? "linear-gradient(135deg, #8b5cf6, #6366f1)" : "rgba(255,255,255,0.04)",
+                                        background: noteInput.trim() ? "var(--primary)" : "rgba(255,255,255,0.04)",
                                         color: noteInput.trim() ? "#fff" : "#52525b",
                                         cursor: noteInput.trim() ? "pointer" : "not-allowed",
                                       }}
@@ -6989,8 +7875,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <div className="px-5 py-4 flex items-center justify-between" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
                 <div className="flex items-center gap-2">
                   <Database size={14} style={{ color: "#3B82F6" }} />
-                  <h2 className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>Knowledge Base</h2>
-                  <span className="text-[10px]" style={{ color: "#86868B" }}>{kbDocs.length} docs · {folderGroups.filter((e) => e.name !== "default").length} folders</span>
+                  <h2 className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>{S.knowledgeBase}</h2>
+                  <span className="text-[10px]" style={{ color: "#86868B" }}>{S.kbBrowserCounts(kbDocs.length, folderGroups.filter((e) => e.name !== "default").length)}</span>
                 </div>
                 <button onClick={() => { setKbBrowserOpen(false); setSelectedKbFolders(new Set()); }} className="p-1 rounded hover:bg-white/5">
                   <XIcon size={14} style={{ color: "#86868B" }} />
@@ -7000,7 +7886,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 <input
                   value={kbBrowserSearch}
                   onChange={(e) => setKbBrowserSearch(e.target.value)}
-                  placeholder="Search files..."
+                  placeholder={S.searchFiles}
                   className="flex-1 rounded-lg px-3 py-2 text-[12px] outline-none"
                   style={{ background: "#0f0f10", border: "1px solid rgba(255,255,255,0.08)", color: "#f5f5f7" }}
                 />
@@ -7010,20 +7896,20 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     className="px-3 py-2 rounded-lg text-[11px]"
                     style={{ background: "rgba(255,255,255,0.04)", color: "#c7c7cc" }}
                   >
-                    ← All folders
+                    {S.backToAllFolders}
                   </button>
                 )}
               </div>
               {selectedKbFolders.size > 0 && (
                 <div className="px-5 py-2 flex items-center justify-between" style={{ background: "rgba(59,130,246,0.08)", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
-                  <span className="text-[11px]" style={{ color: "#93c5fd" }}>{selectedKbFolders.size} đã chọn</span>
+                  <span className="text-[11px]" style={{ color: "#93c5fd" }}>{S.selectedCount(selectedKbFolders.size)}</span>
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => setSelectedKbFolders(new Set())}
                       className="text-[11px] px-2 py-1 rounded-lg"
                       style={{ color: "#86868B" }}
                     >
-                      Bỏ chọn
+                      {S.clearSelection}
                     </button>
                     <button
                       onClick={() => {
@@ -7035,7 +7921,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                       style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}
                     >
                       <Trash2 size={11} />
-                      Xóa đã chọn
+                      {S.deleteSelected}
                     </button>
                   </div>
                 </div>
@@ -7077,11 +7963,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             </button>
                             <FolderOpen size={14} style={{ color: "#fbbf24", flexShrink: 0 }} />
                             <span className="flex-1 text-left text-[12px] font-semibold truncate" style={{ color: "#f5f5f7" }}>{entry.name}</span>
-                            <span className="text-[10px] shrink-0" style={{ color: "#86868B" }}>{totalMatch} {totalMatch === 1 ? "file" : "files"}</span>
+                            <span className="text-[10px] shrink-0" style={{ color: "#86868B" }}>{S.filesCount(totalMatch)}</span>
                             {confirmingDelete === entry.name ? (
                               <div className="flex items-center gap-1 shrink-0">
-                                <span className="text-[10px]" style={{ color: "#f87171" }}>Xóa cả?</span>
-                                <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); requestKbDelete(() => deleteFolderGroup(entry.children.map((c) => c.fullName))); }} className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}>Có</button>
+                                <span className="text-[10px]" style={{ color: "#f87171" }}>{S.deleteFolderGroupConfirm}</span>
+                                <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); requestKbDelete(() => deleteFolderGroup(entry.children.map((c) => c.fullName))); }} className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}>{S.yes}</button>
                                 <button onClick={(e) => { e.stopPropagation(); setConfirmingDelete(null); }} className="px-1.5 py-0.5 rounded text-[10px]" style={{ color: "#86868B", border: "1px solid rgba(255,255,255,0.1)" }}>✕</button>
                               </div>
                             ) : (
@@ -7089,7 +7975,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                 <button
                                   onClick={(e) => { e.stopPropagation(); setConfirmingDelete(entry.name); }}
                                   className="p-1 rounded hover:bg-white/10 shrink-0 opacity-0 group-hover/kbf:opacity-100 transition-opacity"
-                                  title="Delete entire folder"
+                                  title={S.deleteEntireFolder} aria-label={S.deleteEntireFolder}
                                 >
                                   <Trash2 size={11} style={{ color: "#86868B" }} />
                                 </button>
@@ -7113,8 +7999,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                         return (
                           <div key={d.document_id} className="group/kbdoc flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/5">
                             <FileType2 size={12} style={{ color: broken ? "#f59e0b" : "#86868B", flexShrink: 0 }} />
-                            <span className="flex-1 text-[12px] truncate" style={{ color: broken ? "#d4b48a" : "#d1d1d6" }} title={filename + (broken ? " (file missing)" : "")}>
-                              {filename}{broken && <span className="ml-1.5 text-[9px]" style={{ color: "#f59e0b" }}>· no file</span>}
+                            <span className="flex-1 text-[12px] truncate" style={{ color: broken ? "#d4b48a" : "#d1d1d6" }} title={filename + (broken ? ` (${S.fileMissing})` : "")}>
+                              {filename}{broken && <span className="ml-1.5 text-[9px]" style={{ color: "#f59e0b" }}>· {S.noFile}</span>}
                             </span>
                             {d.sensitivity && SENSITIVITY_BADGE[d.sensitivity] && (
                               <span
@@ -7124,11 +8010,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                 {SENSITIVITY_BADGE[d.sensitivity].label}
                               </span>
                             )}
-                            <span className="text-[10px] shrink-0" style={{ color: "#52525b" }}>{d.chunk_count} chunks</span>
+                            <span className="text-[10px] shrink-0" style={{ color: "var(--muted-foreground)" }}>{S.chunksLabel(d.chunk_count)}</span>
                             {kbBrowserConfirmDeleteDoc === d.document_id ? (
                               <div className="flex items-center gap-1 shrink-0">
-                                <span className="text-[10px]" style={{ color: "#f87171" }}>Xóa?</span>
-                                <button onClick={() => { setKbBrowserConfirmDeleteDoc(null); requestKbDelete(() => deleteKbDoc(d.document_id, filename)); }} className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}>Có</button>
+                                <span className="text-[10px]" style={{ color: "#f87171" }}>{S.deleteFolderConfirm}</span>
+                                <button onClick={() => { setKbBrowserConfirmDeleteDoc(null); requestKbDelete(() => deleteKbDoc(d.document_id, filename)); }} className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}>{S.yes}</button>
                                 <button onClick={() => setKbBrowserConfirmDeleteDoc(null)} className="px-1.5 py-0.5 rounded text-[10px]" style={{ color: "#86868B", border: "1px solid rgba(255,255,255,0.1)" }}>✕</button>
                               </div>
                             ) : (
@@ -7152,36 +8038,36 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                   onChange={(e) => { if (e.target.value) { moveDocument(d.document_id, e.target.value); setKbBrowserFolder(e.target.value); } }}
                                   className="text-[10px] rounded px-1 py-0.5 outline-none cursor-pointer"
                                   style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc", border: "1px solid rgba(255,255,255,0.1)" }}
-                                  title="Move to folder"
+                                  title={S.moveToFolder} aria-label={S.moveToFolder}
                                 >
-                                  <option value="">Move to…</option>
+                                  <option value="">{S.moveToPlaceholder}</option>
                                   {Object.keys(folderMap).filter((f) => f !== kbBrowserFolder && canActOnCollection(f)).map((f) => (
                                     <option key={f} value={f}>{f}</option>
                                   ))}
                                 </select>}
                                 {broken ? canActOnCollection(d.collection || kbBrowserFolder || "") && (
                                   <label className="px-2 py-1 rounded text-[10px] cursor-pointer" style={{ background: "rgba(245,158,11,0.18)", color: "#fcd34d" }}>
-                                    Re-upload
+                                    {S.reupload}
                                     <input type="file" className="hidden" onChange={async (e) => {
                                       const f = e.target.files?.[0]; if (!f) return;
                                       const form = new FormData(); form.append("file", f);
                                       const r = await fetch(`/ingest/documents/${d.document_id}/relink`, { method: "POST", body: form });
-                                      if (r.ok) { addToast(`Relinked "${filename}"`, "success"); loadKbDocs(); } else { addToast("Re-upload failed", "error"); }
+                                      if (r.ok) { addToast(S.relinked(filename), "success"); loadKbDocs(); } else { addToast(S.reuploadFailed, "error"); }
                                       e.target.value = "";
                                     }} />
                                   </label>
                                 ) : (
-                                  <button onClick={() => setKbViewerDoc(d)} className="px-2 py-1 rounded text-[10px]" style={{ background: "rgba(59,130,246,0.18)", color: "#93c5fd" }}>View</button>
+                                  <button onClick={() => setKbViewerDoc(d)} className="px-2 py-1 rounded text-[10px]" style={{ background: "rgba(59,130,246,0.18)", color: "#93c5fd" }}>{S.viewDocument}</button>
                                 )}
                                 {canActOnCollection(d.collection || kbBrowserFolder || "") ? (
-                                  <button onClick={() => setKbBrowserConfirmDeleteDoc(d.document_id)} className="p-1 rounded hover:bg-white/10" title="Delete document">
+                                  <button onClick={() => setKbBrowserConfirmDeleteDoc(d.document_id)} className="p-1 rounded hover:bg-white/10" title={S.deleteDocument} aria-label={S.deleteDocument}>
                                     <Trash2 size={11} style={{ color: "#86868B" }} />
                                   </button>
                                 ) : (
                                   <button
                                     onClick={() => submitDeleteRequest(d.collection || kbBrowserFolder || "", d.document_id, filename)}
                                     className="p-1 rounded hover:bg-white/10"
-                                    title="Gửi yêu cầu xóa"
+                                    title={S.requestDeleteFile} aria-label={S.requestDeleteFile}
                                   >
                                     <Send size={11} style={{ color: "#86868B" }} />
                                   </button>
@@ -7197,55 +8083,6 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             </div>
           </div>
         )}
-
-        {/* Memory save particle animation */}
-        {memParticles.map((pid) => {
-          const avatarRect = avatarBtnRef.current?.getBoundingClientRect();
-          const tx = avatarRect ? `${avatarRect.left + avatarRect.width / 2}px` : "calc(100vw - 32px)";
-          const ty = avatarRect ? `${avatarRect.top + avatarRect.height / 2}px` : "24px";
-          return (
-            <div key={pid} className="pointer-events-none" style={{ position: "fixed", inset: 0, zIndex: 9999 }}>
-              {[...Array(8)].map((_, i) => {
-                const angle = (i / 8) * 360;
-                const spread = 28 + Math.random() * 18;
-                const ox = Math.cos((angle * Math.PI) / 180) * spread;
-                const oy = Math.sin((angle * Math.PI) / 180) * spread;
-                return (
-                  <div
-                    key={i}
-                    style={{
-                      position: "absolute",
-                      left: "50%",
-                      bottom: "80px",
-                      width: 6,
-                      height: 6,
-                      borderRadius: "50%",
-                      background: i % 2 === 0 ? "#a78bfa" : "#60a5fa",
-                      boxShadow: `0 0 6px 2px ${i % 2 === 0 ? "#7c3aed" : "#3b82f6"}`,
-                      animation: `mem-fly-${pid.slice(-4)}-${i} 1.5s cubic-bezier(.4,0,.2,1) forwards`,
-                    }}
-                  />
-                );
-              })}
-              <style>{`
-                ${[...Array(8)].map((_, i) => {
-                  const angle = (i / 8) * 360;
-                  const spread = 28 + (i * 4);
-                  const ox = Math.cos((angle * Math.PI) / 180) * spread;
-                  const oy = Math.sin((angle * Math.PI) / 180) * spread;
-                  return `
-                    @keyframes mem-fly-${pid.slice(-4)}-${i} {
-                      0%   { opacity:0; transform:translate(${ox}px, ${oy}px) scale(0.5); }
-                      25%  { opacity:1; transform:translate(${ox * 0.5}px, ${oy * 0.5}px) scale(1); }
-                      55%  { opacity:1; transform:translate(0,0) scale(1.3); }
-                      100% { opacity:0; transform:translate(calc(${tx} - 50vw), calc(${ty} - (100vh - 80px))) scale(0.2); }
-                    }
-                  `;
-                }).join("")}
-              `}</style>
-            </div>
-          );
-        })}
 
         {/* Document viewer modal */}
         {kbViewerDoc && (() => {
@@ -7285,10 +8122,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   <span className="flex-1 text-[13px] font-medium truncate" style={{ color: "#f5f5f7" }} title={filename}>{filename}</span>
                   <button
                     onClick={downloadFile}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium transition-all"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium transition-opacity"
                     style={{ background: "rgba(59,130,246,0.15)", color: "#93c5fd", border: "1px solid rgba(59,130,246,0.2)" }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(59,130,246,0.28)"; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(59,130,246,0.15)"; }}
                   >
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     Download
@@ -7297,8 +8132,6 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     onClick={() => setKbViewerDoc(null)}
                     className="w-7 h-7 flex items-center justify-center rounded-lg transition-colors"
                     style={{ color: "#86868B" }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255,255,255,0.08)"; e.currentTarget.style.color = "#fff"; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#86868B"; }}
                   >
                     <X size={14} />
                   </button>
@@ -7335,17 +8168,15 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                       <FileType2 size={48} style={{ color: "#3C3C3E" }} />
                       <div className="text-center">
                         <p className="text-[14px] font-medium" style={{ color: "#f5f5f7" }}>{filename}</p>
-                        <p className="text-[12px] mt-1" style={{ color: "#86868B" }}>Không thể xem trực tiếp — hãy tải về để mở</p>
+                        <p className="text-[12px] mt-1" style={{ color: "#86868B" }}>{S.cannotPreview}</p>
                       </div>
                       <button
                         onClick={downloadFile}
-                        className="flex items-center gap-2 px-4 py-2 rounded-xl text-[13px] font-medium transition-all"
+                        className="flex items-center gap-2 px-4 py-2 rounded-xl text-[13px] font-medium transition-opacity"
                         style={{ background: "rgba(59,130,246,0.2)", color: "#93c5fd", border: "1px solid rgba(59,130,246,0.25)" }}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(59,130,246,0.35)"; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(59,130,246,0.2)"; }}
                       >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        Tải xuống {filename}
+                        {S.downloadFile(filename)}
                       </button>
                     </div>
                   )}
@@ -7375,15 +8206,15 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             files.forEach(async (file) => {
               const form = new FormData();
               form.append("file", file); form.append("collection", "default");
-              addToast(`Uploading "${file.name}"...`, "info");
+              addToast(S.uploadingFile(file.name), "info");
               try {
                 const res = await fetch("/ingest/upload", { method: "POST", body: form });
-                if (!res.ok) { addToast(`Failed to upload "${file.name}"`, "error"); return; }
+                if (!res.ok) { addToast(S.uploadFailed(file.name), "error"); return; }
                 const data = await res.json();
                 const job: UploadJob = { jobId: data.job_id, filename: file.name, status: "queued" };
                 setUploadJobs((prev) => [job, ...prev]);
                 pollJob(job.jobId, job.filename);
-              } catch { addToast(`Failed to upload "${file.name}"`, "error"); }
+              } catch { addToast(S.uploadFailed(file.name), "error"); }
             });
           }}
         >
@@ -7391,11 +8222,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center animate-toast-in"
               style={{ background: "rgba(10,102,194,0.06)", border: "2px dashed rgba(59,130,246,0.4)", backdropFilter: "blur(4px)" }}>
               <Upload size={32} style={{ color: "#3B82F6", opacity: 0.7 }} />
-              <p className="mt-3 text-sm font-medium" style={{ color: "#93c5fd" }}>Drop PDF or image to ingest</p>
+              <p className="mt-3 text-sm font-medium" style={{ color: "#93c5fd" }}>{S.dropToIngest}</p>
             </div>
           )}
           {isEmpty ? (
-            <EmptyState onSuggestion={(text) => sendMessage(text)} suggestions={suggestions} loadingSuggestions={loadingSuggestions} />
+            <EmptyState onSuggestion={(text) => sendMessage(text)} suggestions={suggestions} loadingSuggestions={loadingSuggestions} uiLang={uiLang} />
           ) : (
             <div className="max-w-[850px] mx-auto px-6 pt-8 pb-4">
               {messages.map((msg, idx) => (
@@ -7403,18 +8234,35 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   key={msg.id}
                   message={msg}
                   onSourceClick={handleSourceClick}
+                  onOpenSource={(source) => { setActiveSource(source); setActiveSourceId(source.id); }}
                   activeSource={activeSourceId}
                   onFollowUp={(t) => sendMessage(t)}
                   uiLang={uiLang}
                   availableModels={availableModelsForRegenerate}
                   onRegenerate={
                     msg.role === "assistant" && messages[idx - 1]?.role === "user" && !isProcessing
-                      ? (modelId?: string) => sendMessage(messages[idx - 1].content, modelId)
+                      ? (modelId?: string) => {
+                          const prev = messages[idx - 1];
+                          const drafts = draftsFromMarkers(prev.images);
+                          if (prev.images?.length && drafts.length !== prev.images.length) {
+                            addToast(S.imageAttachedReload, "error");
+                            return;
+                          }
+                          sendMessage(prev.content, modelId, undefined, undefined, drafts);
+                        }
                       : undefined
                   }
                   onSuggestWebSearch={
                     messages[idx - 1]?.role === "user" && !isProcessing
-                      ? () => sendMessage(messages[idx - 1].content, undefined, true)
+                      ? () => {
+                          const prev = messages[idx - 1];
+                          const drafts = draftsFromMarkers(prev.images);
+                          if (prev.images?.length && drafts.length !== prev.images.length) {
+                            addToast(S.imageAttachedReload, "error");
+                            return;
+                          }
+                          sendMessage(prev.content, undefined, true, undefined, drafts);
+                        }
                       : undefined
                   }
                   onFeedback={
@@ -7429,7 +8277,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   }
                 />
               ))}
-              {isProcessing && <RAGProcessing step={processingStep} label={processingLabel} sources={readingSources} />}
+              {isProcessing && <RAGProcessing step={processingStep} label={processingLabel} sources={readingSources} uiLang={uiLang} />}
               <div ref={messagesEndRef} />
             </div>
           )}
@@ -7440,7 +8288,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 setShowScrollBtn(false);
                 messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
               }}
-              className="absolute bottom-0 right-6 flex items-center justify-center rounded-full transition-opacity duration-300 pointer-events-auto"
+              className="absolute bottom-0 right-6 flex items-center justify-center pointer-events-auto"
+              aria-label={S.scrollToBottom}
+              title={S.scrollToBottom}
               style={{
                 width: "36px",
                 height: "36px",
@@ -7449,6 +8299,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 color: "#fff",
                 opacity: showScrollBtn ? 1 : 0,
                 pointerEvents: showScrollBtn ? "auto" : "none",
+                borderRadius: "var(--radius-control)",
               }}
             >
               <ArrowDown size={18} />
@@ -7460,7 +8311,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         <div
           className="shrink-0 px-6 pb-4 pt-2"
           style={{
-            background: "linear-gradient(to top, #121214 60%, transparent)",
+            background: "var(--background)",
             display: mode === "translate" ? "none" : undefined,
           }}
         >
@@ -7499,23 +8350,52 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               onEffortChange={(e) => { setEffortMode(e); localStorage.setItem("chatrag_effort", e); }}
               uiLang={uiLang}
             />
+            {(pendingImages.length > 0 || visionWarning || imageError) && (
+              <div className="mb-2 flex flex-col gap-2">
+                {pendingImages.length > 0 && (
+                  <>
+                    <p className="text-[11px]" style={{ color: "var(--muted-foreground)" }}>{S.imageHint}</p>
+                    <ChatImageStrip
+                      images={pendingImages}
+                      onRemove={(id) => setPendingImages((prev) => prev.filter((img) => img.id !== id))}
+                      removeLabel={S.removeImage}
+                      attachedLabel={S.imageAttached}
+                      missingPreviewLabel={S.imageAttachedReload}
+                    />
+                  </>
+                )}
+                {visionWarning && (
+                  <p className="text-[12px]" style={{ color: "#fbbf24" }}>{visionWarning}</p>
+                )}
+                {imageError && (
+                  <p className="text-[12px]" style={{ color: "#f87171" }}>{imageError}</p>
+                )}
+              </div>
+            )}
+            {composerDragOver && (
+              <p className="mb-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>{S.dropImageToAsk}</p>
+            )}
             <div
-              className="flex items-end gap-3 px-4 py-3 rounded-3xl transition-all duration-250"
-              style={{
-                background: "#1C1C1E",
-                ...(webSearchMode
-                  ? {
-                      border: "1px solid rgba(59,130,246,0.45)",
-                      animation: "siri-glow 2.8s ease-in-out infinite",
-                    }
-                  : {
-                      border: inputFocused ? "1px solid #0A66C2" : "1px solid rgba(255,255,255,0.1)",
-                      boxShadow: inputFocused
-                        ? "0 0 12px rgba(10,102,194,0.2), inset 0 0 12px rgba(10,102,194,0.04)"
-                        : "none",
-                    }),
+              className="composer-shell flex flex-col gap-2 px-4 py-3"
+              data-focused={inputFocused ? "true" : "false"}
+              data-web={webSearchMode ? "true" : "false"}
+              onDragOver={(e) => {
+                if (![...e.dataTransfer.types].includes("Files")) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setComposerDragOver(true);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) setComposerDragOver(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setComposerDragOver(false);
+                attachChatImages(imageFilesFromList(e.dataTransfer.files));
               }}
             >
+            <div className="flex items-end gap-3 max-md:flex-wrap max-md:gap-2">
               <input
                 ref={chatFileInputRef}
                 type="file"
@@ -7527,27 +8407,28 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   files.forEach(async (file) => {
                     const form = new FormData();
                     form.append("file", file); form.append("collection", "default");
-                    addToast(`Uploading "${file.name}"...`, "info");
+                    addToast(S.uploadingFile(file.name), "info");
                     try {
                       const res = await fetch("/ingest/upload", { method: "POST", body: form });
-                      if (!res.ok) { addToast(`Failed to upload "${file.name}"`, "error"); return; }
+                      if (!res.ok) { addToast(S.uploadFailed(file.name), "error"); return; }
                       const data = await res.json();
                       const job: UploadJob = { jobId: data.job_id, filename: file.name, status: "queued" };
                       setUploadJobs((prev) => [job, ...prev]);
                       pollJob(job.jobId, job.filename);
-                    } catch { addToast(`Failed to upload "${file.name}"`, "error"); }
+                    } catch { addToast(S.uploadFailed(file.name), "error"); }
                   });
                   e.target.value = "";
                 }}
               />
-              <div className="relative shrink-0 mb-0.5" ref={templateMenuRef}>
+              <div className="relative shrink-0" ref={templateMenuRef}>
                 <button
-                  className="block transition-colors duration-150"
+                  type="button"
+                  className="ui-icon-btn w-8 h-8"
                   title={S.promptTemplatesBtn}
+                  aria-label={S.promptTemplatesBtn}
+                  aria-expanded={templateMenuOpen}
                   onClick={() => setTemplateMenuOpen((v) => !v)}
-                  style={{ color: templateMenuOpen ? "#60a5fa" : "rgba(134,134,139,0.6)" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = "#60a5fa")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = templateMenuOpen ? "#60a5fa" : "rgba(134,134,139,0.6)")}
+                  style={templateMenuOpen ? { color: "var(--primary)" } : undefined}
                 >
                   <LayoutTemplate size={16} />
                 </button>
@@ -7557,12 +8438,12 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     style={{ minWidth: 240, maxHeight: 320, overflowY: "auto", background: "#1c1c1e", border: "1px solid rgba(255,255,255,0.1)", boxShadow: "0 8px 32px rgba(0,0,0,0.5)" }}
                   >
                     <div className="px-3 py-2" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-                      <p className="text-[9px] font-semibold tracking-wider uppercase" style={{ color: "rgba(134,134,139,0.5)" }}>{S.promptTemplatesHeader}</p>
+                      <p className="text-[9px] font-semibold tracking-wider uppercase" style={{ color: "var(--muted-foreground)" }}>{S.promptTemplatesHeader}</p>
                     </div>
                     {promptTemplates.length > 6 && (
                       <div className="px-2 pt-1.5 pb-1">
                         <div className="relative">
-                          <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "rgba(134,134,139,0.5)" }} />
+                          <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "var(--muted-foreground)" }} />
                           <input
                             value={templateSearch}
                             onChange={(e) => setTemplateSearch(e.target.value)}
@@ -7574,7 +8455,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                       </div>
                     )}
                     {visibleTemplates.length === 0 && (
-                      <p className="px-3 py-3 text-[10px] text-center" style={{ color: "rgba(134,134,139,0.4)" }}>{S.templateNoResults}</p>
+                      <p className="px-3 py-3 text-[10px] text-center" style={{ color: "var(--muted-foreground)" }}>{S.templateNoResults}</p>
                     )}
                     {visibleTemplates.map((t) => (
                       <div key={t.id} className="group/tpl flex items-center px-1">
@@ -7582,8 +8463,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           onClick={() => applyTemplate(t)}
                           className="flex-1 text-left px-2 py-2 text-[11px] rounded-lg transition-colors truncate"
                           style={{ color: "#c7c7cc" }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                         
+                         
                         >
                           {t.name}
                         </button>
@@ -7643,7 +8524,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                               disabled={!newTemplateName.trim() || !newTemplatePrompt.trim()}
                               className="flex-1 py-1.5 rounded-lg text-[10px] font-medium"
                               style={{
-                                background: newTemplateName.trim() && newTemplatePrompt.trim() ? "linear-gradient(135deg, #8b5cf6, #6366f1)" : "rgba(255,255,255,0.04)",
+                                background: newTemplateName.trim() && newTemplatePrompt.trim() ? "var(--primary)" : "rgba(255,255,255,0.04)",
                                 color: newTemplateName.trim() && newTemplatePrompt.trim() ? "#fff" : "#52525b",
                               }}
                             >
@@ -7663,8 +8544,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           onClick={() => setAddingTemplate(true)}
                           className="w-full flex items-center gap-1.5 px-2 py-2 text-[11px] rounded-lg transition-colors"
                           style={{ color: "rgba(134,134,139,0.7)" }}
-                          onMouseEnter={(e) => (e.currentTarget.style.color = "#fff")}
-                          onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(134,134,139,0.7)")}
+                         
+                         
                         >
                           <Plus size={11} />
                           {S.addTemplateBtn}
@@ -7675,27 +8556,47 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 )}
               </div>
               <button
-                className="shrink-0 mb-0.5 transition-all duration-150"
-                title={webSearchMode ? "Tắt tìm web (DuckDuckGo)" : "Bật tìm web (DuckDuckGo)"}
+                type="button"
+                className="ui-icon-btn shrink-0 w-8 h-8"
+                title={webSearchMode ? S.webSearchOn : S.webSearchOff}
+                aria-label={webSearchMode ? S.webSearchOn : S.webSearchOff}
+                aria-pressed={webSearchMode}
                 onClick={() => setWebSearchMode((v) => !v)}
                 style={{
-                  color: webSearchMode ? "#3B82F6" : "rgba(134,134,139,0.6)",
-                  filter: webSearchMode ? "drop-shadow(0 0 6px rgba(59,130,246,0.5))" : "none",
+                  color: webSearchMode ? "var(--primary)" : "var(--muted-foreground)",
+                  border: webSearchMode ? "1px solid var(--primary)" : "1px solid transparent",
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = "#60a5fa")}
-                onMouseLeave={(e) => (e.currentTarget.style.color = webSearchMode ? "#3B82F6" : "rgba(134,134,139,0.6)")}
               >
                 <Globe size={16} />
               </button>
               <button
-                className="shrink-0 mb-0.5 transition-colors duration-150"
-                title="Upload file to knowledge base"
+                type="button"
+                className="ui-icon-btn shrink-0 w-8 h-8"
+                title={S.attachFile}
+                aria-label={S.attachFile}
                 onClick={() => chatFileInputRef.current?.click()}
-                style={{ color: "rgba(134,134,139,0.6)" }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = "#60a5fa")}
-                onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(134,134,139,0.6)")}
               >
                 <Paperclip size={16} />
+              </button>
+              <input
+                ref={chatImageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  attachChatImages(imageFilesFromList(e.target.files || []));
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="ui-icon-btn shrink-0 w-8 h-8"
+                title={S.attachImage}
+                aria-label={S.attachImage}
+                onClick={() => chatImageInputRef.current?.click()}
+              >
+                <ImageIcon size={16} />
               </button>
 
               <textarea
@@ -7708,6 +8609,12 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 }}
                 onFocus={() => setInputFocused(true)}
                 onBlur={() => setInputFocused(false)}
+                onPaste={(e) => {
+                  const files = filesFromClipboard(e.clipboardData?.items);
+                  if (!files.length) return;
+                  e.preventDefault();
+                  attachChatImages(files);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -7715,7 +8622,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   }
                 }}
                 placeholder={webSearchMode ? S.webPlaceholder : S.chatPlaceholder}
-                className="flex-1 bg-transparent resize-none outline-none text-sm leading-relaxed scrollbar-thin"
+                className="flex-1 bg-transparent resize-none outline-none text-sm leading-relaxed py-[5px] scrollbar-thin max-md:order-first max-md:basis-full"
                 style={{
                   color: "#F5F5F7",
                   caretColor: "#3B82F6",
@@ -7727,40 +8634,35 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
 
               {(isProcessing || isStreaming) ? (
                 <button
+                  type="button"
                   onClick={stopGeneration}
-                  className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center transition-all duration-200"
-                  style={{ background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.35)", cursor: "pointer" }}
+                  className="composer-stop shrink-0 h-8 px-2 flex items-center justify-center gap-1 max-md:ml-auto"
                   title={S.stopBtn}
+                  aria-label={S.stopBtn}
                 >
-                  <Square size={11} color="#f87171" fill="#f87171" />
+                  <Square size={11} fill="currentColor" />
+                  <span className="text-[11px] font-medium">{S.stopBtn}</span>
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={() => sendMessage()}
-                  disabled={!input.trim()}
-                  className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center transition-all duration-200"
-                  style={{
-                    background: input.trim()
-                      ? "linear-gradient(135deg, #0A66C2 0%, #3B82F6 100%)"
-                      : "rgba(255,255,255,0.06)",
-                    boxShadow: input.trim() ? "0 0 10px rgba(59,130,246,0.35)" : "none",
-                    cursor: input.trim() ? "pointer" : "not-allowed",
-                  }}
+                  disabled={!input.trim() && pendingImages.length === 0}
+                  className="composer-send shrink-0 w-8 h-8 flex items-center justify-center max-md:ml-auto"
+                  aria-label={S.sendMessage}
+                  title={S.sendMessage}
                 >
-                  <ArrowUp
-                    size={14}
-                    color={input.trim() ? "#fff" : "rgba(255,255,255,0.25)"}
-                    strokeWidth={2.5}
-                  />
+                  <ArrowUp size={14} strokeWidth={2.5} />
                 </button>
               )}
             </div>
+            </div>
 
 
-            <p className="text-center text-[11px] mt-2.5 select-none" style={{ color: "rgba(134,134,139,0.5)" }}>
-              chatRAG can make mistakes. Verify information from internal databases.{" "}
-              <span style={{ color: "rgba(134,134,139,0.3)" }}>|</span>{" "}
-              Copyright © aansensei
+            <p className="text-center text-[11px] mt-2.5 select-none" style={{ color: "var(--muted-foreground)" }}>
+              {S.disclaimer}{" "}
+              <span>|</span>{" "}
+              {S.copyright}
             </p>
           </div>
         </div>
@@ -7788,7 +8690,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {deletingChatId && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setDeletingChatId(null)}
         >
           <div
@@ -7808,19 +8710,15 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="flex gap-2 justify-end">
               <button
                 onClick={() => setDeletingChatId(null)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
               >
                 {S.cancelBtn}
               </button>
               <button
                 onClick={() => { deleteChat(deletingChatId); setDeletingChatId(null); }}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "#ef4444", color: "#fff" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "#dc2626")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "#ef4444")}
               >
                 {S.deleteBtn}
               </button>
@@ -7832,7 +8730,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {bulkDeletingChats && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setBulkDeletingChats(false)}
         >
           <div
@@ -7852,10 +8750,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="flex gap-2 justify-end">
               <button
                 onClick={() => setBulkDeletingChats(false)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
               >
                 {S.cancelBtn}
               </button>
@@ -7866,10 +8762,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   setBulkDeletingChats(false);
                   setChatSelectMode(false);
                 }}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "#ef4444", color: "#fff" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "#dc2626")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "#ef4444")}
               >
                 {S.deleteBtn}
               </button>
@@ -7881,7 +8775,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {clearDataConfirmOpen && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setClearDataConfirmOpen(false)}
         >
           <form
@@ -7915,24 +8809,20 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="button"
                 onClick={() => setClearDataConfirmOpen(false)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
               >
                 {S.cancelBtn}
               </button>
               <button
                 type="submit"
                 disabled={!clearDataPassword.trim() || clearDataVerifying}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{
                   background: clearDataPassword.trim() && !clearDataVerifying ? "#ef4444" : "rgba(239,68,68,0.3)",
                   color: "#fff",
                   cursor: clearDataPassword.trim() && !clearDataVerifying ? "pointer" : "not-allowed",
                 }}
-                onMouseEnter={(e) => { if (clearDataPassword.trim() && !clearDataVerifying) e.currentTarget.style.background = "#dc2626"; }}
-                onMouseLeave={(e) => { if (clearDataPassword.trim() && !clearDataVerifying) e.currentTarget.style.background = "#ef4444"; }}
               >
                 {S.clearDataConfirmBtn}
               </button>
@@ -7944,7 +8834,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {kbDeleteAction && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setKbDeleteAction(null)}
         >
           <form
@@ -7978,24 +8868,20 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="button"
                 onClick={() => setKbDeleteAction(null)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
               >
                 {S.cancelBtn}
               </button>
               <button
                 type="submit"
                 disabled={!kbDeletePassword.trim() || kbDeleteVerifying}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{
                   background: kbDeletePassword.trim() && !kbDeleteVerifying ? "#ef4444" : "rgba(239,68,68,0.3)",
                   color: "#fff",
                   cursor: kbDeletePassword.trim() && !kbDeleteVerifying ? "pointer" : "not-allowed",
                 }}
-                onMouseEnter={(e) => { if (kbDeletePassword.trim() && !kbDeleteVerifying) e.currentTarget.style.background = "#dc2626"; }}
-                onMouseLeave={(e) => { if (kbDeletePassword.trim() && !kbDeleteVerifying) e.currentTarget.style.background = "#ef4444"; }}
               >
                 {S.kbDeleteConfirmBtn}
               </button>
@@ -8007,7 +8893,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {addingFolder && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => { setAddingFolder(false); setNewFolderName(""); }}
         >
           <form
@@ -8032,7 +8918,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 <FolderOpen size={16} style={{ color: "#93c5fd" }} />
               </div>
               <div>
-                <p className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>New folder</p>
+                <p className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>{S.newFolder}</p>
               </div>
             </div>
             <input
@@ -8040,7 +8926,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Escape") { setAddingFolder(false); setNewFolderName(""); } }}
-              placeholder="Folder name…"
+              placeholder={S.folderNamePrompt}
               className="w-full text-[12.5px] rounded-xl px-3.5 py-2.5 outline-none"
               style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#F5F5F7" }}
             />
@@ -8048,24 +8934,20 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="button"
                 onClick={() => { setAddingFolder(false); setNewFolderName(""); }}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
               >
                 {S.cancelBtn}
               </button>
               <button
                 type="submit"
                 disabled={!newFolderName.trim()}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{
                   background: newFolderName.trim() ? "#3B82F6" : "rgba(59,130,246,0.3)",
                   color: "#fff",
                   cursor: newFolderName.trim() ? "pointer" : "not-allowed",
                 }}
-                onMouseEnter={(e) => { if (newFolderName.trim()) e.currentTarget.style.background = "#2563eb"; }}
-                onMouseLeave={(e) => { if (newFolderName.trim()) e.currentTarget.style.background = "#3B82F6"; }}
               >
                 OK
               </button>
@@ -8077,7 +8959,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {renameRequestTarget && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => { setRenameRequestTarget(null); setRenameRequestNewName(""); }}
         >
           <form
@@ -8091,8 +8973,8 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 <Send size={16} style={{ color: "#93c5fd" }} />
               </div>
               <div>
-                <p className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>Yêu cầu đổi tên "{renameRequestTarget.displayName}"</p>
-                <p className="text-[11px] mt-1 leading-relaxed" style={{ color: "#86868B" }}>Admin hoặc Ban Giám đốc sẽ xem và duyệt yêu cầu này.</p>
+                <p className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>{S.renameRequestTitle(renameRequestTarget.displayName)}</p>
+                <p className="text-[11px] mt-1 leading-relaxed" style={{ color: "#86868B" }}>{S.renameRequestHint}</p>
               </div>
             </div>
             <input
@@ -8100,7 +8982,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               value={renameRequestNewName}
               onChange={(e) => setRenameRequestNewName(e.target.value)}
               onFocus={(e) => e.target.select()}
-              placeholder="Tên mới…"
+              placeholder={S.newNamePlaceholder}
               className="w-full text-[12.5px] rounded-xl px-3.5 py-2.5 outline-none"
               style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#F5F5F7" }}
             />
@@ -8108,7 +8990,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="button"
                 onClick={() => { setRenameRequestTarget(null); setRenameRequestNewName(""); }}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
               >
                 {S.cancelBtn}
@@ -8116,14 +8998,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="submit"
                 disabled={!renameRequestNewName.trim() || renameRequestSubmitting}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{
                   background: renameRequestNewName.trim() && !renameRequestSubmitting ? "#3B82F6" : "rgba(59,130,246,0.3)",
                   color: "#fff",
                   cursor: renameRequestNewName.trim() && !renameRequestSubmitting ? "pointer" : "not-allowed",
                 }}
               >
-                Gửi yêu cầu
+                {S.sendRequestBtn}
               </button>
             </div>
           </form>
@@ -8133,7 +9015,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {renameRequestsOpen && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setRenameRequestsOpen(false)}
         >
           <div
@@ -8144,7 +9026,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="px-5 py-4 flex items-center justify-between" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
               <div className="flex items-center gap-2">
                 <Inbox size={14} style={{ color: "#3B82F6" }} />
-                <h2 className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>Yêu cầu chờ duyệt</h2>
+                <h2 className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>{S.pendingRequests}</h2>
               </div>
               <button onClick={() => setRenameRequestsOpen(false)} className="p-1 rounded hover:bg-white/5">
                 <XIcon size={14} style={{ color: "#86868B" }} />
@@ -8154,7 +9036,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               {renameRequestsLoading ? (
                 <p className="text-[11px] text-center py-4" style={{ color: "#86868B" }}>...</p>
               ) : renameRequests.length === 0 ? (
-                <p className="text-[11px] text-center py-4" style={{ color: "#86868B" }}>Không có yêu cầu nào</p>
+                <p className="text-[11px] text-center py-4" style={{ color: "#86868B" }}>{S.noRequests}</p>
               ) : (
                 renameRequests.map((r) => (
                   <div key={r.id} className="rounded-xl p-3 flex flex-col gap-1.5" style={{ background: "rgba(255,255,255,0.03)" }}>
@@ -8168,43 +9050,43 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     ) : r.request_type === "delete" ? (
                       <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "#c7c7cc" }}>
                         <Trash2 size={10} style={{ flexShrink: 0, color: "#f87171" }} />
-                        <span className="truncate">Xóa {r.document_id ? "tài liệu" : "cả thư mục"}:</span>
+                        <span className="truncate">{r.document_id ? S.deleteDocRequest : S.deleteFolderRequest}</span>
                         <span className="truncate font-medium" style={{ color: "#f5f5f7" }}>{r.filename || r.collection.split("/").pop()}</span>
                       </div>
                     ) : (
                       <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "#c7c7cc" }}>
                         <Plus size={10} style={{ flexShrink: 0, color: "#4ade80" }} />
-                        <span className="truncate">Thêm tài liệu:</span>
+                        <span className="truncate">{S.addDocRequest}</span>
                         <span className="truncate font-medium" style={{ color: "#f5f5f7" }}>{r.filename}</span>
                       </div>
                     )}
-                    <p className="text-[9px]" style={{ color: "#52525b" }}>{r.collection}</p>
+                    <p className="text-[9px]" style={{ color: "var(--muted-foreground)" }}>{r.collection}</p>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px]" style={{ color: "#86868B" }}>{r.requester_email}</span>
                       {r.status === "pending" && (
                         <span className="flex items-center gap-1 text-[10px] font-medium" style={{ color: "#fbbf24" }}>
-                          <Clock size={10} /> Chờ duyệt
+                          <Clock size={10} /> {S.pendingStatus}
                         </span>
                       )}
                       {r.status === "approved" && (
                         <span className="flex items-center gap-1 text-[10px] font-medium" style={{ color: "#4ade80" }}>
-                          <CheckCircle size={10} /> Đã duyệt
+                          <CheckCircle size={10} /> {S.approvedStatus}
                         </span>
                       )}
                       {r.status === "rejected" && (
                         <span className="flex items-center gap-1 text-[10px] font-medium" style={{ color: "#f87171" }}>
-                          <XIcon size={10} /> Từ chối
+                          <XIcon size={10} /> {S.rejectedStatus}
                         </span>
                       )}
                     </div>
                     {r.status === "rejected" && r.reason && (
-                      <p className="text-[10px] italic" style={{ color: "#86868B" }}>Lý do: {r.reason}</p>
+                      <p className="text-[10px] italic" style={{ color: "#86868B" }}>{S.rejectReasonShown(r.reason)}</p>
                     )}
                     {r.status === "pending" && (r.request_type === "rename" ? canRenameFolders : canActOnCollection(r.collection)) && (
                       confirmingApproveId === r.id ? (
                         <div className="flex flex-col gap-1.5 mt-1 p-2 rounded-lg" style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.25)" }}>
                           <p className="text-[10px]" style={{ color: "#fca5a5" }}>
-                            Chắc chắn xóa TOÀN BỘ tài liệu trong "{r.collection.split("/").pop()}"? Không thể hoàn tác trừ khi còn file gốc.
+                            {S.confirmDeleteAll(r.collection.split("/").pop() || "")}
                           </p>
                           <div className="flex gap-2">
                             <button
@@ -8212,14 +9094,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                               className="flex-1 px-2 py-1 rounded-lg text-[10px] font-medium"
                               style={{ background: "rgba(239,68,68,0.2)", color: "#f87171", border: "1px solid rgba(239,68,68,0.4)" }}
                             >
-                              Có, xóa hết
+                              {S.confirmDeleteAllBtn}
                             </button>
                             <button
                               onClick={() => setConfirmingApproveId(null)}
                               className="flex-1 px-2 py-1 rounded-lg text-[10px] font-medium"
                               style={{ color: "#86868B", border: "1px solid rgba(255,255,255,0.1)" }}
                             >
-                              Hủy
+                              {S.cancelBtn}
                             </button>
                           </div>
                         </div>
@@ -8233,14 +9115,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           className="flex-1 px-2 py-1 rounded-lg text-[10px] font-medium"
                           style={{ background: "rgba(74,222,128,0.15)", color: "#4ade80", border: "1px solid rgba(74,222,128,0.3)" }}
                         >
-                          Duyệt
+                          {S.approveBtn}
                         </button>
                         <button
                           onClick={() => { setRejectingRequestId(r.id); setRejectReason(""); }}
                           className="flex-1 px-2 py-1 rounded-lg text-[10px] font-medium"
                           style={{ background: "rgba(239,68,68,0.15)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)" }}
                         >
-                          Từ chối
+                          {S.rejectBtn}
                         </button>
                       </div>
                       )
@@ -8256,7 +9138,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {rejectingRequestId && (
         <div
           className="fixed inset-0 z-[210] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setRejectingRequestId(null)}
         >
           <form
@@ -8265,12 +9147,12 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             style={{ width: 320, background: "#1c1c1e", border: "1px solid rgba(255,255,255,0.1)", boxShadow: "0 24px 64px rgba(0,0,0,0.7)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <p className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>Lý do từ chối</p>
+            <p className="text-[13px] font-semibold" style={{ color: "#f5f5f7" }}>{S.rejectReasonLabel}</p>
             <input
               autoFocus
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="Nhập lý do…"
+              placeholder={S.reasonPlaceholder}
               className="w-full text-[12.5px] rounded-xl px-3.5 py-2.5 outline-none"
               style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#F5F5F7" }}
             />
@@ -8278,7 +9160,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="button"
                 onClick={() => setRejectingRequestId(null)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
               >
                 {S.cancelBtn}
@@ -8286,14 +9168,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="submit"
                 disabled={!rejectReason.trim()}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{
                   background: rejectReason.trim() ? "#ef4444" : "rgba(239,68,68,0.3)",
                   color: "#fff",
                   cursor: rejectReason.trim() ? "pointer" : "not-allowed",
                 }}
               >
-                Từ chối
+                {S.rejectBtn}
               </button>
             </div>
           </form>
@@ -8303,12 +9185,12 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {userMgmtOpen && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setUserMgmtOpen(false)}
         >
           <div
-            className="rounded-2xl p-5 flex flex-col gap-4"
-            style={{ width: 420, maxHeight: "80vh", background: "#1c1c1e", border: "1px solid rgba(255,255,255,0.1)", boxShadow: "0 24px 64px rgba(0,0,0,0.7)" }}
+            className="rounded-2xl p-5 flex flex-col gap-4 overflow-y-auto scrollbar-thin"
+            style={{ width: 520, maxWidth: "94vw", maxHeight: "86vh", background: "#1c1c1e", border: "1px solid rgba(255,255,255,0.1)", boxShadow: "0 24px 64px rgba(0,0,0,0.7)" }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -8321,7 +9203,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               </button>
             </div>
 
-            <div className="flex flex-col gap-1.5 overflow-y-auto scrollbar-hide" style={{ maxHeight: 260 }}>
+            <div className="flex flex-col gap-1.5 shrink-0 overflow-y-auto scrollbar-thin" style={{ maxHeight: 260 }}>
               {userListLoading ? (
                 <p className="text-[11px] text-center py-4" style={{ color: "#86868B" }}>...</p>
               ) : userList.map((u) => {
@@ -8343,27 +9225,49 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                         {u.role === "admin" ? S.userMgmtRoleAdmin : S.userMgmtRoleUser}
                       </p>
                     </div>
-                    {u.id !== currentUser?.id && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
-                        onClick={() => setDeletingUserId(u.id)}
-                        className="p-1.5 rounded-lg transition-colors shrink-0"
-                        style={{ color: "#86868B" }}
-                        onMouseEnter={(e) => { e.currentTarget.style.color = "#f87171"; e.currentTarget.style.background = "rgba(248,113,113,0.1)"; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.color = "#86868B"; e.currentTarget.style.background = "transparent"; }}
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await fetch(`/auth/users/${u.id}/reset-code`, { method: "POST" });
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok) {
+                              setUserMgmtError(res.status === 429 ? S.resetTooMany : S.resetCodeFailed);
+                              return;
+                            }
+                            setResetCodeInfo({ email: data.email || u.email, code: data.code, expiresAt: data.expires_at });
+                          } catch {
+                            setUserMgmtError(S.resetCodeFailed);
+                          }
+                        }}
+                        className="px-2 py-1 text-[10px]"
+                        style={{ color: "var(--text-secondary)", borderRadius: "var(--radius-control)" }}
+                        title={S.generateResetCode}
                       >
-                        <Trash2 size={13} />
+                        {S.generateResetCode}
                       </button>
-                    )}
+                      {u.id !== currentUser?.id && (
+                        <button
+                          onClick={() => setDeletingUserId(u.id)}
+                          className="p-1.5 rounded-lg transition-colors shrink-0"
+                          style={{ color: "#86868B" }}
+                          aria-label={S.deleteBtn}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {u.role === "admin" ? (
-                      // Admin already has full access regardless of department — showing
+                      // Admin already has full access regardless of department, showing
                       // an editable dropdown next to the "Admin" label looked like two
                       // conflicting roles. Department is informational only here.
                       <span
                         className="text-[10px] rounded-lg px-2 py-1.5 shrink-0 text-center"
                         style={{ width: 128, background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)", color: "#86868B" }}
-                        title="Admin không cần gán phòng ban để có quyền"
+                        title={S.adminNoDept}
                       >
                         {u.department ? departmentLabel(u.department) : S.userMgmtNoDepartment}
                       </span>
@@ -8382,7 +9286,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                           <label
                             className="flex items-center gap-1 text-[9px] shrink-0 cursor-pointer"
                             style={{ color: u.is_department_head ? "#93c5fd" : "#86868B" }}
-                            title="Trưởng phòng ban — duyệt yêu cầu thêm/xóa tài liệu trong phòng ban này"
+                            title={S.deptHeadTitle}
                           >
                             <input
                               type="checkbox"
@@ -8477,7 +9381,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                     onChange={(e) => setNewUserIsDeptHead(e.target.checked)}
                     style={{ accentColor: "#3B82F6" }}
                   />
-                  Trưởng phòng ban (duyệt yêu cầu thêm/xóa tài liệu trong phòng)
+                  {S.deptHeadCheckbox}
                 </label>
               )}
               <div className="flex items-center gap-1.5">
@@ -8489,7 +9393,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                   className="text-[12px] rounded-lg px-3 py-1.5 outline-none"
                   style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#F5F5F7", colorScheme: "dark" }}
                 />
-                <span className="text-[10px]" style={{ color: "#52525b" }}>({S.userMgmtExpiryNone})</span>
+                <span className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>({S.userMgmtExpiryNone})</span>
               </div>
               {userMgmtError && (
                 <p className="text-[11px]" style={{ color: "#f87171" }}>{userMgmtError}</p>
@@ -8497,9 +9401,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
               <button
                 type="submit"
                 disabled={!newUserEmail.trim() || !newUserPassword || creatingUser}
-                className="w-full py-2 rounded-lg text-[12px] font-semibold transition-all"
+                className="w-full py-2 rounded-lg text-[12px] font-semibold transition-opacity"
                 style={{
-                  background: newUserEmail.trim() && newUserPassword && !creatingUser ? "linear-gradient(135deg, #0A66C2, #3B82F6)" : "rgba(255,255,255,0.06)",
+                  background: newUserEmail.trim() && newUserPassword && !creatingUser ? "var(--primary)" : "rgba(255,255,255,0.06)",
                   color: newUserEmail.trim() && newUserPassword && !creatingUser ? "#fff" : "rgba(134,134,139,0.4)",
                   cursor: newUserEmail.trim() && newUserPassword && !creatingUser ? "pointer" : "not-allowed",
                 }}
@@ -8507,14 +9411,51 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                 {S.userMgmtAddBtn}
               </button>
             </form>
+            <AdminAccountTools labels={S} />
           </div>
         </div>
+      )}
+
+      {changePasswordOpen && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center ui-dialog-backdrop" onClick={() => setChangePasswordOpen(false)}>
+          <div onClick={(e) => e.stopPropagation()}>
+            <ChangePasswordScreen
+              labels={S}
+              onCancel={() => setChangePasswordOpen(false)}
+              onChanged={(token, user) => {
+                onPasswordChanged(token, user);
+                setChangePasswordOpen(false);
+                addToast(S.changePasswordSuccess, "success");
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {sessionsOpen && (
+        <SessionsPanel
+          labels={S}
+          locale={uiLang === "vi" ? "vi-VN" : uiLang === "zh" ? "zh-CN" : uiLang === "ja" ? "ja-JP" : "en-US"}
+          onClose={() => setSessionsOpen(false)}
+          onSignedOut={onLogout}
+        />
+      )}
+
+      {resetCodeInfo && (
+        <ResetCodeDialog
+          email={resetCodeInfo.email}
+          code={resetCodeInfo.code}
+          expiresAt={resetCodeInfo.expiresAt}
+          labels={S}
+          locale={uiLang === "vi" ? "vi-VN" : uiLang === "zh" ? "zh-CN" : uiLang === "ja" ? "ja-JP" : "en-US"}
+          onClose={() => setResetCodeInfo(null)}
+        />
       )}
 
       {auditOpen && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setAuditOpen(false)}
         >
           <div
@@ -8588,9 +9529,9 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                       <div key={i} className="rounded-lg p-2.5 text-[11px]" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)" }}>
                         <div className="flex items-center justify-between mb-1">
                           <span style={{ color: "#93c5fd" }}>{row.user_email || "?"}</span>
-                          <span style={{ color: "#52525b", fontSize: 10 }}>{new Date(row.ts * 1000).toLocaleString()}</span>
+                          <span style={{ color: "var(--muted-foreground)", fontSize: 10 }}>{new Date(row.ts * 1000).toLocaleString()}</span>
                         </div>
-                        <p className="truncate" style={{ color: "#d1d1d6" }} title={row.question || ""}>{row.question || "—"}</p>
+                        <p className="truncate" style={{ color: "#d1d1d6" }} title={row.question || ""}>{row.question || ", "}</p>
                         <div className="flex items-center gap-2 mt-1" style={{ color: "#86868B", fontSize: 10 }}>
                           <span>{row.model}</span>
                           {row.document_ids.length > 0 && <span>· {S.auditDocsCount(row.document_ids.length)}</span>}
@@ -8610,7 +9551,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       {deletingUserId && (
         <div
           className="fixed inset-0 z-[210] flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)" }}
+          style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(4px)" }}
           onClick={() => setDeletingUserId(null)}
         >
           <div
@@ -8630,19 +9571,15 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
             <div className="flex gap-2 justify-end">
               <button
                 onClick={() => setDeletingUserId(null)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "rgba(255,255,255,0.06)", color: "#c7c7cc" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.06)")}
               >
                 {S.cancelBtn}
               </button>
               <button
                 onClick={() => handleDeleteUser(deletingUserId)}
-                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-all"
+                className="px-4 py-2 rounded-xl text-[12px] font-medium transition-opacity"
                 style={{ background: "#ef4444", color: "#fff" }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "#dc2626")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "#ef4444")}
               >
                 {S.deleteBtn}
               </button>
@@ -8651,40 +9588,10 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         </div>
       )}
 
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} uiLang={uiLang} />
 
       <style>{`
-        .scrollbar-hide::-webkit-scrollbar { display: none; }
-        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
-        .scrollbar-thin { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.15) transparent; }
-        .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
-        .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
-        .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 999px; }
-        .scrollbar-thin::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.28); }
-        @keyframes slide-in {
-          from { transform: translateX(100%); opacity: 0; }
-          to   { transform: translateX(0);    opacity: 1; }
-        }
-        .animate-slide-in { animation: slide-in 0.28s cubic-bezier(0.16,1,0.3,1) forwards; }
-        @keyframes toast-in {
-          from { transform: translateY(10px) scale(0.96); opacity: 0; }
-          to   { transform: translateY(0) scale(1); opacity: 1; }
-        }
-        .animate-toast-in { animation: toast-in 0.25s cubic-bezier(0.16,1,0.3,1) forwards; }
-        @keyframes msg-in {
-          from { transform: translateY(10px); opacity: 0; }
-          to   { transform: translateY(0); opacity: 1; }
-        }
-        .msg-animate { animation: msg-in 0.15s ease forwards; }
-        @keyframes pop-in {
-          from { transform: scale(0.4); opacity: 0; }
-          to   { transform: scale(1);   opacity: 1; }
-        }
-        .animate-pop-in { animation: pop-in 0.25s cubic-bezier(0.16,1,0.3,1) forwards; }
-        textarea::placeholder { color: rgba(134,134,139,0.45); }
-        body { -webkit-user-select: none; user-select: none; }
-        .selectable-text, .selectable-text * { -webkit-user-select: text; user-select: text; }
-        input, textarea, [contenteditable] { -webkit-user-select: text; user-select: text; }
+        .animate-pop-in { animation: reveal-in var(--motion-reveal) var(--ease-enter) both; }
       `}</style>
     </div>
   );

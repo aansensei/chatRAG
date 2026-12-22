@@ -38,6 +38,12 @@ jobs:
         with:
           path: ~/.cache/huggingface
           key: hf-bge-m3
+      # The eval account exists only inside this run.
+      - name: Create a throwaway admin password
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          echo "EVAL_PASSWORD=$password" >> "$GITHUB_ENV"
       - name: Start backend
         working-directory: backend
         run: |
@@ -52,7 +58,7 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           JWT_SECRET_KEY: ci-only-throwaway-secret-not-used-in-production
           ADMIN_EMAIL: ci-eval@chatrag.local
-          ADMIN_PASSWORD: ci-eval-throwaway-password
+          ADMIN_PASSWORD: ${{ env.EVAL_PASSWORD }}
           REDIS_URL: redis://localhost:6379/0
           EMBEDDING_MODEL: BAAI/bge-m3
           HF_HUB_OFFLINE: "0"
@@ -61,7 +67,7 @@ jobs:
         working-directory: backend
         run: python scripts/eval_retrieval.py
         env:
-          JWT_SECRET_KEY: ci-only-throwaway-secret-not-used-in-production
+          EVAL_EMAIL: ci-eval@chatrag.local
       - name: Upload backend log on failure
         if: failure()
         uses: actions/upload-artifact@v4

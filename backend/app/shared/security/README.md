@@ -18,6 +18,7 @@ Names are compared through `name_key`, which ignores letter case, outer spaces a
 A document the user may not read answers with 404, so its existence is not revealed.
 
 JWT signing and verification is inline in `presentation/api/auth/__init__.py`. Each token carries the user's
-`token_version`: changing the password raises it, which ends every older session.
+`token_version` and a session id (`sid`). Changing the password raises `token_version`, which ends every older session.
+Each request also checks that the session row in `users.db` is still active, so ending one device does not require a version bump.
 
 Tests: `tests/test_permissions.py` and `tests/test_access_api.py`.

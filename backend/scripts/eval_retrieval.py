@@ -1,17 +1,20 @@
-"""Retrieval regression check — a small golden Q&A set grounded in the real
+"""Retrieval regression check: a small golden Q&A set grounded in the real
 AanJSC_Documents KB content, run against the live /chat endpoint.
 
 Checks retrieval quality specifically (does the right document surface in
-"sources"), not answer-generation quality — the LLM's phrasing is nondeterministic
+"sources"), not answer-generation quality. The LLM phrasing is nondeterministic
 and provider-dependent, but which document gets retrieved for a given question
-should be stable, so that's the signal worth catching regressions on.
+should be stable, so that is the signal worth catching regressions on.
 
 Usage (server must be running on localhost:8000):
   python scripts/eval_retrieval.py
 
-Exit code is non-zero if any case fails. Runs nightly + on manual trigger via
-.github/workflows/retrieval-eval.yml against the real Supabase KB (needs
-SUPABASE_URL/SUPABASE_SERVICE_KEY secrets configured on the repo).
+The script logs in through POST /auth/login, the same path the app uses, so
+the token includes a session id. The account comes from EVAL_EMAIL and
+EVAL_PASSWORD. Exit code is non-zero if any case
+fails. Runs nightly + on manual trigger via .github/workflows/retrieval-eval.yml
+against the real Supabase KB (needs SUPABASE_URL/SUPABASE_SERVICE_KEY secrets
+configured on the repo).
 """
 import json
 import os
@@ -24,16 +27,19 @@ from dotenv import load_dotenv
 load_dotenv(str(Path(__file__).resolve().parents[1] / ".env"))
 
 import httpx
-from jose import jwt
-
-from app.infrastructure.storage.local.auth_store import list_users, get_user_by_id
 
 BASE = os.environ.get("EVAL_BASE_URL", "http://localhost:8000")
+# Retrieval waits on rewrite, HyDE, translation, search, and rerank before
+# sources arrive. Recorded golden questions on this server have taken up to
+# about 128 seconds, and several exceeded 60 seconds, so each /chat call is
+# allowed 180 seconds.
+CHAT_TIMEOUT_SECONDS = 180
+LOGIN_TIMEOUT_SECONDS = 30
 
 # Each case: a question an employee might realistically ask, and a filename
 # substring that MUST appear among the retrieved sources for the case to pass.
-# Grounded in real documents already in the KB — update this list if those
-# documents are renamed/removed.
+# Grounded in real documents already in the KB. Update this list if those
+# documents are renamed or removed.
 GOLDEN_SET = [
     {"question": "Công ty đã ký hợp đồng hợp tác gì với NASA?", "expect_filename": "NASA_PhaseII"},
     {"question": "Ngân sách R&D giai đoạn 2024-2029 là bao nhiêu?", "expect_filename": "NganSach_RnD"},
@@ -48,26 +54,53 @@ GOLDEN_SET = [
 ]
 
 
-def _get_token() -> str:
-    users = list_users()
-    admin = next((u for u in users if u.get("role") == "admin"), None)
-    if not admin:
-        print("No admin user found — cannot run eval.")
+def _login() -> str:
+    email = os.environ.get("EVAL_EMAIL")
+    password = os.environ.get("EVAL_PASSWORD")
+    if not email or not password:
+        print("Set EVAL_EMAIL and EVAL_PASSWORD (an account on the running server).")
         sys.exit(1)
-    u = get_user_by_id(admin["id"])
-    secret = os.environ["JWT_SECRET_KEY"]
-    alg = os.environ.get("JWT_ALGORITHM", "HS256")
-    return jwt.encode({"sub": u["id"], "email": u["email"], "role": u["role"], "exp": int(time.time()) + 3600}, secret, algorithm=alg)
+    try:
+        response = httpx.post(
+            f"{BASE}/auth/login",
+            json={"email": email, "password": password},
+            timeout=LOGIN_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        print(f"Login request failed: {type(exc).__name__}")
+        sys.exit(1)
+    if response.status_code != 200:
+        print(f"Login failed with HTTP {response.status_code}.")
+        sys.exit(1)
+    try:
+        payload = response.json()
+    except json.JSONDecodeError:
+        print("Login succeeded but the response was not JSON.")
+        sys.exit(1)
+    token = payload.get("access_token")
+    if not token:
+        print("Login succeeded but no access token was returned.")
+        sys.exit(1)
+    return token
 
 
 def run_case(token: str, case: dict) -> tuple[bool, list[str]]:
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     filenames: list[str] = []
-    # Only care about retrieval, not the LLM's final phrasing — stop reading as
+    # Only care about retrieval, not the LLM final phrasing. Stop reading as
     # soon as a "sources" event arrives instead of waiting for the full answer
-    # to finish streaming (which can be slow/blocked independently of retrieval,
+    # to finish streaming (which can be slow or blocked independently of retrieval,
     # e.g. by an exhausted LLM provider quota).
-    with httpx.stream("POST", f"{BASE}/chat", headers=headers, json={"question": case["question"]}, timeout=60) as r:
+    with httpx.stream(
+        "POST",
+        f"{BASE}/chat",
+        headers=headers,
+        json={"question": case["question"]},
+        timeout=CHAT_TIMEOUT_SECONDS,
+    ) as r:
+        if r.status_code != 200:
+            print(f"       /chat returned HTTP {r.status_code}")
+            return False, filenames
         for line in r.iter_lines():
             if not line.startswith("data: "):
                 continue
@@ -93,13 +126,28 @@ def run_case(token: str, case: dict) -> tuple[bool, list[str]]:
 
 
 def main() -> None:
-    token = _get_token()
+    token = _login()
     results = []
     for case in GOLDEN_SET:
-        passed, filenames = run_case(token, case)
+        started = time.time()
+        try:
+            passed, filenames = run_case(token, case)
+        except httpx.TimeoutException:
+            passed, filenames = False, []
+            print(f"[FAIL] {case['question']}")
+            print(f"       timed out after {CHAT_TIMEOUT_SECONDS}s")
+            results.append((passed, case, filenames))
+            continue
+        except httpx.HTTPError as exc:
+            passed, filenames = False, []
+            print(f"[FAIL] {case['question']}")
+            print(f"       request failed: {type(exc).__name__}")
+            results.append((passed, case, filenames))
+            continue
+        elapsed = time.time() - started
         results.append((passed, case, filenames))
         status = "PASS" if passed else "FAIL"
-        print(f"[{status}] {case['question']}")
+        print(f"[{status}] {case['question']} ({elapsed:.1f}s)")
         if not passed:
             print(f"       expected filename containing: {case['expect_filename']}")
             print(f"       got sources: {filenames}")

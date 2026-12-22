@@ -14,6 +14,9 @@ _WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?")
 _TABLE_LINE_RE = re.compile(r"^\s*\|")
 _TABLE_RULE_RE = re.compile(r"^\s*\|[\s:|-]+\|?\s*$")
 _SENTENCE_RE = re.compile(r"(?<=[.!?。])\s+(?=\S)")
+# 1.  2)  1/  10. at the start of a line, including indented nested items.
+_LIST_MARKER_RE = re.compile(r"^\s*\d+(?:[.)]|/)\s+")
+_LIST_MARKER_ONLY_RE = re.compile(r"^\s*\d+(?:[.)]|/)\s*$")
 
 _NUMBER_WORDS = {w: str(n) for n, w in enumerate(
     "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen".split(), 1)}
@@ -30,13 +33,27 @@ _COMMON_WORDS = set(
     "đã đang phải bị ra vào trên dưới người tài liệu công ty".split())
 
 # A sentence that says the documents do not hold the answer has no source.
+# Only claims about what the documents say, contain, mention or state match this pattern.
 _NOT_FOUND_RE = re.compile(
-    r"\b(?:documents?|excerpts?|context|sources?|files?|information|materials?)\b[^.\n]{0,80}?\b(?:not|no|n[o']t|neither|doesn['’]?t|don['’]?t|isn['’]?t)\b"
+    r"\b(?:documents?|excerpts?|context|sources?|files?|materials?)\b[^.\n]{0,80}?"
+    r"\b(?:(?:do|does|did|can|could|will|would)\s+not|don['’]?t|doesn['’]?t|didn['’]?t|"
+    r"cannot|can['’]?t|couldn['’]?t)\b[^.\n]{0,40}?"
+    r"\b(?:contain|state|mention|say|include|provide|list|specify|cover|address|describe|hold)\b"
+    r"|\b(?:documents?|excerpts?|context|sources?|files?|materials?)\b[^.\n]{0,80}?"
+    r"\b(?:contains?|states?|mentions?|says?|includes?|provides?|lists?|specifies|covers?|holds?)\b"
+    r"[^.\n]{0,24}?\b(?:no|nothing)\b"
     r"|\b(?:no|not any)\s+(?:relevant\s+|specific\s+)?(?:information|mention|details?|documents?)\b"
     r"|\bnot\s+(?:mentioned|stated|specified|provided|listed|found|included|available)\b"
-    r"|(?:tài liệu|dữ liệu|đoạn trích|ngữ cảnh|nguồn)[^.\n]{0,80}?không\s+(?:có|chứa|nêu|đề cập|cung cấp|nhắc|ghi|liệt kê)"
+    r"|\binformation\b[^.\n]{0,40}?\b(?:is not|isn't|was not|are not|aren't)\b[^.\n]{0,40}?"
+    r"\b(?:in|found in|contained in|mentioned in|stated in)\b[^.\n]{0,20}?"
+    r"\b(?:documents?|excerpts?|files?|sources?|context)\b"
+    r"|(?:tài liệu|dữ liệu|đoạn trích|ngữ cảnh|nguồn)[^.\n]{0,80}?không\s+(?:có(?!\s+quyền)|chứa|nêu|đề cập|cung cấp|nhắc|ghi|liệt kê)"
     r"|không\s+(?:có|tìm thấy|tìm được)\s+(?:thông tin|tài liệu|dữ liệu)"
-    r"|(?:記載|情報|言及)[^。\n]{0,20}(?:ありません|ない|見つかりません)",
+    r"|(?:記載|言及)[^。\n]{0,12}(?:ありません|ございません|見つかりません|はない|がない|されていない)"
+    r"|(?:文書|資料|抜粋|ファイル)[^。\n]{0,24}(?:情報|記載|言及)[^。\n]{0,12}(?:ありません|ございません|見つかりません|はない|がない)"
+    r"|(?:情報|記載)は(?:文書|資料|抜粋|ファイル)に(?:ありません|ない)"
+    r"|(?:文件|文档|资料|摘录)[^。\n]{0,24}(?:没有|未)(?:提及|提到|说明|记载|规定|包含|列出|提供)"
+    r"|(?:没有|未找到)[^。\n]{0,12}(?:相关)(?:信息|记录|记载|内容|规定)",
     re.IGNORECASE,
 )
 
@@ -129,6 +146,17 @@ def says_not_found(text: str) -> bool:
     return bool(_NOT_FOUND_RE.search(text))
 
 
+def _sentences(block: str) -> list[str]:
+    """Sentences of one answer line. A numbered list marker stays with the sentence after it."""
+    marker = _LIST_MARKER_RE.match(block)
+    if marker is None:
+        return _SENTENCE_RE.split(block)
+    prefix, rest = marker.group(0), block[marker.end():]
+    parts = _SENTENCE_RE.split(rest) if rest.strip() else [rest]
+    parts[0] = prefix + parts[0]
+    return parts
+
+
 def _blocks(answer: str) -> list[tuple[str, bool]]:
     """Lines of the answer, with a whole table as one block."""
     blocks: list[tuple[str, bool]] = []
@@ -183,13 +211,15 @@ def attribute(answer: str, contents: list[str], question: str = "") -> dict:
         """The marks that belong behind this text."""
         marked = [int(n) - 1 for group in _MARK_RE.findall(text) for n in group.split(",")]
         plain = _MARK_RE.sub("", text)
-        if not plain.strip() or says_not_found(plain):
+        if not plain.strip() or says_not_found(plain) or _LIST_MARKER_ONLY_RE.match(plain):
             return ""
-        picked = _pick(plain, excerpts, marked, topic)
+        # The marker is kept in the answer, and the sentence after it is what gets checked.
+        claim = _LIST_MARKER_RE.sub("", plain, count=1)
+        picked = _pick(claim, excerpts, marked, topic)
         if picked is None:
             return ""
         index, score = picked
-        size = max(1, len(plain))
+        size = max(1, len(claim))
         checked.append((score, size))
         if score < _MIN_SUPPORT:
             return ""
@@ -209,7 +239,7 @@ def attribute(answer: str, contents: list[str], question: str = "") -> dict:
             # A line that held nothing but marks: the table above already has its own.
             output.append("" if _MARK_RE.search(block) else block)
         else:
-            sentences = _SENTENCE_RE.split(block)
+            sentences = _sentences(block)
             marks = [judge(s) for s in sentences]
             sentences = [_MARK_OPENER_RE.sub(lambda m: m[1] + m[2].upper(), s) for s in sentences]
             text = []

@@ -24,7 +24,12 @@ for question, names_a_file in CASES:
     failures += not ok
     print(f"  [{'PASS' if ok else 'FAIL'}] names a file = {names_a_file}: {question.encode('ascii', 'replace').decode()}")
 
-for question in ("How many days?", "Tôi được nghỉ mấy ngày?", "休暇は何日ですか"):
+for question, expected in (("公司的年假政策是什么？", "zh"), ("有給休暇の規定を教えて", "ja"), ("What is 年假?", "zh"), ("休暇は何日ですか", "ja")):
+    ok = _detect_lang(question) == expected
+    failures += not ok
+    print(f"  [{'PASS' if ok else 'FAIL'}] language is {expected}")
+
+for question in ("How many days?", "Tôi được nghỉ mấy ngày?", "休暇は何日ですか", "年假有几天？"):
     ok = _detect_lang(question) in _REMINDER
     failures += not ok
     print(f"  [{'PASS' if ok else 'FAIL'}] reminder exists for {_detect_lang(question)}")

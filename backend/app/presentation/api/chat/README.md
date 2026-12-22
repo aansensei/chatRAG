@@ -34,6 +34,11 @@ Request body:
 | `model` | string | Ollama model name OR Groq model id |
 | `api_key` | string \| null | Required when `model` is a Groq model |
 | `history` | message[] \| null | Last 6 messages for multi-turn context |
+| `images` | image[] \| null | Optional chat images for this turn only. Each item is `{data, name?, mime_type?, id?}`. `data` is base64 or a data URI. Type is read from the bytes. |
+
+`GET /chat/vision-capability?model=` returns whether that model can read images, plus the size and count caps.
+
+Image errors use HTTP 400 or 413 with `detail: {code, message}`. Codes: `image_invalid`, `image_type_not_allowed`, `image_too_large`, `image_too_many`, `image_model_cannot_see`, `image_webp_not_supported`.
 
 If the request has a valid `X-API-Key` header, `collections` is overridden by
 the key's allowed list (see `presentation/api/auth`).

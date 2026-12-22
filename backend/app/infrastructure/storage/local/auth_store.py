@@ -31,7 +31,25 @@ def _connect() -> sqlite3.Connection:
     # Written into every login token. Raising it ends all sessions of that user.
     if "token_version" not in existing_cols:
         conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+    if "must_change_password" not in existing_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
     return conn
+
+
+def _public_user(row) -> dict:
+    return {
+        "id": row[0],
+        "email": row[1],
+        "role": row[2],
+        "created_at": row[3],
+        "department": row[4],
+        "is_department_head": bool(row[5]),
+        "expires_at": row[6],
+        "must_change_password": bool(row[7]),
+    }
+
+
+_PUBLIC_COLUMNS = "id, email, role, created_at, department, is_department_head, expires_at, must_change_password"
 
 
 def hash_password(password: str) -> str:
@@ -42,17 +60,17 @@ def verify_password(password: str, password_hash: str) -> bool:
     return _pwd_context.verify(password, password_hash)
 
 
-def create_user(email: str, password: str, role: str = "user", department: str | None = None, is_department_head: bool = False, expires_at: int | None = None) -> dict:
+def create_user(email: str, password: str, role: str = "user", department: str | None = None, is_department_head: bool = False, expires_at: int | None = None, must_change_password: bool = False) -> dict:
     conn = _connect()
     try:
         user_id = str(uuid.uuid4())
         created_at = int(time.time())
         conn.execute(
-            "INSERT INTO users (id, email, password_hash, role, created_at, department, is_department_head, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, email.lower().strip(), hash_password(password), role, created_at, department, int(is_department_head), expires_at),
+            "INSERT INTO users (id, email, password_hash, role, created_at, department, is_department_head, expires_at, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, email.lower().strip(), hash_password(password), role, created_at, department, int(is_department_head), expires_at, int(must_change_password)),
         )
         conn.commit()
-        return {"id": user_id, "email": email.lower().strip(), "role": role, "created_at": created_at, "department": department, "is_department_head": is_department_head, "expires_at": expires_at}
+        return {"id": user_id, "email": email.lower().strip(), "role": role, "created_at": created_at, "department": department, "is_department_head": is_department_head, "expires_at": expires_at, "must_change_password": must_change_password}
     finally:
         conn.close()
 
@@ -61,12 +79,12 @@ def get_user_by_email(email: str) -> dict | None:
     conn = _connect()
     try:
         row = conn.execute(
-            "SELECT id, email, password_hash, role, created_at, department, is_department_head, expires_at FROM users WHERE email = ?",
+            "SELECT id, email, password_hash, role, created_at, department, is_department_head, expires_at, must_change_password FROM users WHERE email = ?",
             (email.lower().strip(),),
         ).fetchone()
         if not row:
             return None
-        return {"id": row[0], "email": row[1], "password_hash": row[2], "role": row[3], "created_at": row[4], "department": row[5], "is_department_head": bool(row[6]), "expires_at": row[7]}
+        return {"id": row[0], "email": row[1], "password_hash": row[2], "role": row[3], "created_at": row[4], "department": row[5], "is_department_head": bool(row[6]), "expires_at": row[7], "must_change_password": bool(row[8])}
     finally:
         conn.close()
 
@@ -75,11 +93,22 @@ def get_user_by_id(user_id: str) -> dict | None:
     conn = _connect()
     try:
         row = conn.execute(
-            "SELECT id, email, role, created_at, department, is_department_head, expires_at FROM users WHERE id = ?", (user_id,)
+            f"SELECT {_PUBLIC_COLUMNS} FROM users WHERE id = ?", (user_id,)
         ).fetchone()
         if not row:
             return None
-        return {"id": row[0], "email": row[1], "role": row[2], "created_at": row[3], "department": row[4], "is_department_head": bool(row[5]), "expires_at": row[6]}
+        return _public_user(row)
+    finally:
+        conn.close()
+
+
+def bump_token_version(user_id: str) -> int:
+    conn = _connect()
+    try:
+        conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
+        conn.commit()
+        row = conn.execute("SELECT token_version FROM users WHERE id = ?", (user_id,)).fetchone()
+        return row[0] if row else 0
     finally:
         conn.close()
 
@@ -97,9 +126,9 @@ def list_users() -> list[dict]:
     conn = _connect()
     try:
         rows = conn.execute(
-            "SELECT id, email, role, created_at, department, is_department_head, expires_at FROM users ORDER BY created_at ASC"
+            f"SELECT {_PUBLIC_COLUMNS} FROM users ORDER BY created_at ASC"
         ).fetchall()
-        return [{"id": r[0], "email": r[1], "role": r[2], "created_at": r[3], "department": r[4], "is_department_head": bool(r[5]), "expires_at": r[6]} for r in rows]
+        return [_public_user(r) for r in rows]
     finally:
         conn.close()
 
@@ -116,6 +145,7 @@ def update_user(user_id: str, email: str | None = None, password: str | None = N
             sets.append("token_version = token_version + 1")
             sets.append("password_hash = ?")
             params.append(hash_password(password))
+            sets.append("must_change_password = 0")
         if not sets:
             return get_user_by_id(user_id)
         params.append(user_id)

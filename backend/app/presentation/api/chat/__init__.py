@@ -13,7 +13,19 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.application.retrieval.ask_question import stream_ask, _call_llm_once, _stream_llm, _OLLAMA_NUM_CTX
+from app.application.retrieval.ask_question import (
+    stream_ask, _call_llm_once, _stream_llm, _OLLAMA_NUM_CTX, _resolve_env_key,
+)
+from app.application.retrieval.chat_images import (
+    ChatImageError,
+    default_image_question,
+    cerebras_rejects_webp,
+    model_can_see_images,
+    model_name_can_see_images,
+    prepare_chat_images,
+    resolve_llm_provider,
+    strip_persisted_images,
+)
 from app.infrastructure.storage.local.local_storage import load_chat_sessions, save_chat_sessions
 from app.infrastructure.vector.supabase.repository import list_documents, get_document_content
 from app.presentation.api.auth import get_collections, get_current_user, require_admin
@@ -41,6 +53,13 @@ class HistoryMessage(BaseModel):
     content: str
 
 
+class ChatImageIn(BaseModel):
+    data: str
+    name: str | None = None
+    mime_type: str | None = None
+    id: str | None = None
+
+
 class QuestionRequest(BaseModel):
     question: str
     collections: list[str] | None = None
@@ -51,15 +70,19 @@ class QuestionRequest(BaseModel):
     history: list[HistoryMessage] | None = None
     chat_notes: str | None = None
     effort: str = "balanced"  # "fast" | "balanced" | "reasoning"
+    images: list[ChatImageIn] | None = None
+    # True when the user sent images and typed nothing. "question" then only carries the language.
+    image_only: bool = False
 
 
-def _instrumented_stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, can_see, effort):
+def _instrumented_stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, can_see, effort, images=None, image_only=False):
     t0 = time.time()
     success = True
     error: str | None = None
     seen_doc_ids: set[str] = set()
     try:
-        for chunk in stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, can_see, effort):
+        ask_kwargs = {"images": images, "image_only": image_only} if images else {}
+        for chunk in stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, can_see, effort, **ask_kwargs):
             # Best-effort: pull document_ids out of "sources"/"done" SSE events as
             # they stream past, purely for the audit log below — never let a
             # malformed chunk break the actual response to the user.
@@ -110,13 +133,40 @@ def chat(body: QuestionRequest, dep_collections: list[str] | None = Depends(get_
         return can_read_document(user, chunk.get("collection"), (chunk.get("metadata") or {}).get("sensitivity"))
 
     history = [h.model_dump() for h in body.history] if body.history else None
+    try:
+        images = prepare_chat_images([img.model_dump() for img in body.images] if body.images else None)
+    except ChatImageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.as_detail())
+    if images and not model_can_see_images(body.model, body.api_key, _resolve_env_key, body.model or _OLLAMA_MODEL):
+        err = ChatImageError("image_model_cannot_see")
+        raise HTTPException(status_code=err.status_code, detail=err.as_detail())
+    if images and cerebras_rejects_webp(resolve_llm_provider(body.model, body.api_key, _resolve_env_key), images):
+        err = ChatImageError("image_webp_not_supported")
+        raise HTTPException(status_code=err.status_code, detail=err.as_detail())
+    question = default_image_question(body.question, images)
     return StreamingResponse(
         _instrumented_stream_ask(
-            body.question, active, body.hybrid, body.model, body.api_key, history,
+            question, active, body.hybrid, body.model, body.api_key, history,
             body.chat_notes or "", user["id"], None if dep_collections is None else can_see, body.effort,
+            images or None,
+            body.image_only or not body.question.strip(),
         ),
         media_type="text/event-stream",
     )
+
+
+@router.get("/vision-capability")
+def vision_capability(model: str | None = None, user: dict = Depends(get_current_user)):
+    """Tell the UI whether the selected model can read a chat image."""
+    chosen = model or _OLLAMA_MODEL
+    return {
+        "model": chosen,
+        "can_see_images": model_name_can_see_images(chosen, _OLLAMA_MODEL),
+        "max_images": 4,
+        "max_bytes": 4 * 1024 * 1024,
+        "max_side": 1568,
+        "allowed_types": ["image/png", "image/jpeg", "image/webp"],
+    }
 
 
 @router.get("/providers")
@@ -617,7 +667,7 @@ async def browse_url(body: BrowseRequest):
 @router.get("/sessions")
 def get_sessions(user: dict = Depends(get_current_user)):
     try:
-        return load_chat_sessions(user["id"])
+        return strip_persisted_images(load_chat_sessions(user["id"]))
     except Exception:
         return []
 
@@ -627,7 +677,7 @@ async def save_sessions(request: Request, user: dict = Depends(get_current_user)
     data = await request.json()
     if not isinstance(data, list):
         raise HTTPException(status_code=400, detail="Expected a list of sessions")
-    save_chat_sessions(data, user["id"])
+    save_chat_sessions(strip_persisted_images(data), user["id"])
     return {"ok": True}
 
 

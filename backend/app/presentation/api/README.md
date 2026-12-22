@@ -4,12 +4,10 @@ FastAPI routers. Mounted in `main.py`.
 
 | Folder | Prefix | Status | Notes |
 |---|---|---|---|
-| `chat/` | `/chat` | **Active** | RAG endpoint + suggestions |
-| `ingest/` | `/ingest` | **Active** | Upload, KB management, file viewer |
-| `auth/` | none | **Active** (utility) | `get_collections` dependency for API-key -> folder list |
-| `admin/` | — | Empty | planned |
-| `chunks/` | — | Empty | planned (debug view of chunks) |
-| `documents/` | — | Empty | replaced by `/ingest/documents` |
-| `jobs/` | — | Empty | replaced by `/ingest/jobs/{id}` |
-| `metrics/` | — | Empty | Prometheus scraping planned |
-| `reviews/` | — | Empty | human-review workflow planned |
+| `auth/` | `/auth` | **Active** | Login, JWT, current user, and admin user management. `get_collections` and `get_current_user` are used by the other routers. |
+| `chat/` | `/chat` | **Active** | RAG endpoint, suggestions, models, sessions, translation, and feedback |
+| `ingest/` | `/ingest` | **Active** | Upload, job status, knowledge base management, file viewer, and approval requests |
+| `memory/` | `/memory` | **Active** | Per user memories stored as JSON under `LOCAL_STORAGE_PATH` |
+| `metrics/` | `/metrics` | **Active** | Admin dashboards for query volume, query audit, and admin action audit |
+
+See each folder's `README.md` for the endpoints.
