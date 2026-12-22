@@ -12,8 +12,8 @@ Developed during internship at **SADEC Technology JSC**.
 
 - Upload PDF, Word, Excel, CSV, images (with OCR) into named folders
 - Ask in Vietnamese, English, Japanese, or Chinese, and get the answer in the same language
-- Attach a picture and ask about it. It is read for that question only and never added to the knowledge base
-- Accounts: change or reset a password, import users from a CSV file, see and end signed in devices
+- Pick, paste or drag in a picture and ask about it. It is read for that question only and never added to the knowledge base
+- Accounts: change or reset a password, import and export users as CSV, see and end signed in devices. An imported account has to replace its temporary password at first login
 - Works on a phone screen
 - Get answers cited back to the source document with inline `[N]` clickable citations
 - Every answer is checked line by line against the excerpts: a wrong `[N]` is corrected, unused documents are dropped, and the badge shows how much of the answer is really in the sources
@@ -232,7 +232,7 @@ Chat can also take a PNG, JPEG or WebP attached in the composer. That image is f
 | GraphRAG context block (supplementary, not yet fused into ranking) | partial |
 | Strict context-only answers | ✅ done |
 | Inline citations `[N]`, click jumps to exact page in source PDF | ✅ done |
-| Ciel persona (VI / EN / JA) | ✅ done |
+| Ciel persona (VI / EN / JA / ZH) | ✅ done |
 | Hybrid mode (KB + general knowledge) | ✅ done |
 | Source citations + file viewer (PDF inline / DOCX download) | ✅ done |
 | CSV upload with multi-encoding support | ✅ done |
