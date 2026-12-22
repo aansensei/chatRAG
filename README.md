@@ -1,4 +1,4 @@
-# chatRAG
+![chatRAG. Ask your documents, see where every answer comes from.](docs/images/banner.svg)
 
 Retrieval-Augmented Generation chatbot named **Ciel**, built as an internal AI assistant for SADEC Technology. Upload company documents, ask in natural language, get answers grounded in your files with inline citations.
 
