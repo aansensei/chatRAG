@@ -28,11 +28,11 @@ stream_ask(question, collections, hybrid, model, api_key, history)
   | retrieval:
   |   1. query rewriting                    follow-up resolved to a standalone
   |                                          query against `history` before embedding
-  |   2. embed(question)                     multilingual-e5-base (BGE-M3), plus
+  |   2. embed(question)                     BGE-M3, plus
   |                                          HyDE + multi-query expansion
   |   3. extract_filename_tokens(question)   returns (tokens, has_strong)
   |        strong tokens = underscore-joined ("14_BangLuong_T12_2025")
-  |                       or alphanumeric codes ("Cam7", "N5", "NASA")
+  |                       or alphanumeric codes ("Cam7", "N5")
   |   4. filename_search_chunks              tries longest token first,
   |                                          stops at first hit
   |        if strong tokens + no match -> "file not found" early-return
@@ -83,6 +83,16 @@ stream_ask(question, collections, hybrid, model, api_key, history)
 | Directive prompt (inline) | Used when filename match found OR chunks contain tables. Forbids "no information" responses, forbids self-introduction. |
 | `_IDENTITY_SYSTEM_*` | For identity queries — specific feature questions answered with yes/no. |
 | Hybrid fallback | Used when no chunks found AND `hybrid=True`. Notes answer is from general knowledge. |
+
+---
+
+## Source check
+
+`attribute_sources.attribute` runs on the finished answer. It compares the figures, names and words of each line
+with the excerpts, then corrects the `[N]` marks, keeps only the documents that were really used and returns the
+share of the answer found in them. When question and document are in different languages, only figures and names
+can be compared, and the words of the translated question decide between excerpts. The result is sent in the
+`done` event as `answer`, `sources` and `confidence` (`null` if there is nothing to check).
 
 ---
 

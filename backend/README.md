@@ -45,7 +45,7 @@ python -m workers.ocr_worker
                                    |
    Otherwise:                      v
      1. query rewriting (follow-up resolved against history)
-     2. embed question (multilingual-e5-base / BGE-M3), HyDE + multi-query expansion
+     2. embed question (BGE-M3), HyDE + multi-query expansion
      3. filename_search_chunks   (Supabase metadata->>source ilike)
         - tries longest token first; stops at first hit
         - strong tokens (Cam7, 14_BangLuong_T12_2025) trigger
@@ -105,7 +105,7 @@ backend/
         memory/__init__.py           GET/POST/DELETE /memory — saved-notes-style persistent memory
         metrics/__init__.py          GET /metrics/summary, GET /metrics/audit (admin only)
     shared/
-      security/permissions.py        is_admin_or_leadership, can_read_collection (department ACL)
+      security/permissions.py        can_read_document, has_write_authority (department and sensitivity)
       utils/
         embedders/text_embedder.py   sentence-transformers wrapper
         extractors/                  pdf, docx, xlsx, csv, ocr, dispatcher

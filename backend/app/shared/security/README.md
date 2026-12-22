@@ -2,12 +2,22 @@
 
 ## `permissions.py`
 
-Department-based access control, used by `presentation/api/auth/__init__.py`:
+The only place that decides who may read or change a document. The API, the retrieval code and the
+knowledge graph all ask these functions:
 
-- `is_admin_or_leadership(user)` — admins and Ban Giám đốc see every collection, unrestricted.
-- `can_read_collection(user, collection_name)` — everyone else: their own department's folder plus shared/non-department folders.
+- `is_admin_or_leadership(user)`: admins and Ban Giám đốc read and manage everything.
+- `can_read_collection(user, collection)`: everyone else reads their own department's folders plus shared folders.
+- `can_read_document(user, collection, sensitivity)`: the folder rule plus the sensitivity. Confidential needs a
+  department head, secret needs the head of the owning department. An unknown sensitivity is treated as secret.
+- `has_write_authority(user, collection)`: a department head manages the folders of their own department.
+- `owning_department(collection)`: the closest department on the folder path, so `HR/Contracts` belongs to HR.
+- `match_collection(name, existing)`: finds an existing folder whatever its letter case.
 
-JWT signing/verification is not here — it's inline in
-`presentation/api/auth/__init__.py` (`_create_access_token`, `get_current_user`),
-using `python-jose` with `JWT_SECRET_KEY`. No token revocation/denylist exists —
-tokens are valid until they expire (`JWT_EXPIRE_MINUTES`, default 24h).
+Names are compared through `name_key`, which ignores letter case, outer spaces and the Unicode form of accents.
+
+A document the user may not read answers with 404, so its existence is not revealed.
+
+JWT signing and verification is inline in `presentation/api/auth/__init__.py`. Each token carries the user's
+`token_version`: changing the password raises it, which ends every older session.
+
+Tests: `tests/test_permissions.py` and `tests/test_access_api.py`.

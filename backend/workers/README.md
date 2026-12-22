@@ -34,9 +34,9 @@ so the frontend can poll `GET /ingest/jobs/{id}`.
 
 | Worker | Reads | Writes | Notes |
 |---|---|---|---|
-| `ocr_worker.py` | `queue:ocr` | `queue:chunk` | Routes by extension: PDF -> OCR, DOCX -> python-docx, XLSX -> openpyxl, CSV -> multi-encoding csv, image -> PaddleOCR |
+| `ocr_worker.py` | `queue:ocr` | `queue:chunk` | Routes by extension: PDF -> OCR, DOCX -> python-docx, XLSX -> openpyxl, CSV -> multi-encoding csv, image -> EasyOCR |
 | `chunk_worker.py` | `queue:chunk` | `queue:embed` | Paragraph-aware splitter (`app/shared/utils/chunkers`) |
-| `embedding_worker.py` | `queue:embed` | Supabase `chunks` table | Uses `multilingual-e5-base` via sentence-transformers |
+| `embedding_worker.py` | `queue:embed` | Supabase `chunks` table | Uses `EMBEDDING_MODEL` (`BAAI/bge-m3`) via sentence-transformers |
 
 ---
 

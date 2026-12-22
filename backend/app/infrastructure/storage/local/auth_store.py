@@ -28,6 +28,9 @@ def _connect() -> sqlite3.Connection:
         conn.execute("ALTER TABLE users ADD COLUMN is_department_head INTEGER NOT NULL DEFAULT 0")
     if "expires_at" not in existing_cols:
         conn.execute("ALTER TABLE users ADD COLUMN expires_at INTEGER")
+    # Written into every login token. Raising it ends all sessions of that user.
+    if "token_version" not in existing_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
     return conn
 
 
@@ -81,6 +84,15 @@ def get_user_by_id(user_id: str) -> dict | None:
         conn.close()
 
 
+def get_token_version(user_id: str) -> int:
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT token_version FROM users WHERE id = ?", (user_id,)).fetchone()
+        return row[0] if row else 0
+    finally:
+        conn.close()
+
+
 def list_users() -> list[dict]:
     conn = _connect()
     try:
@@ -101,6 +113,7 @@ def update_user(user_id: str, email: str | None = None, password: str | None = N
             sets.append("email = ?")
             params.append(email.lower().strip())
         if password is not None:
+            sets.append("token_version = token_version + 1")
             sets.append("password_hash = ?")
             params.append(hash_password(password))
         if not sets:
@@ -114,9 +127,14 @@ def update_user(user_id: str, email: str | None = None, password: str | None = N
 
 
 def set_user_department(user_id: str, department: str | None) -> dict | None:
+    """Moving to another department ends the head role, which was given for the old one."""
     conn = _connect()
     try:
-        conn.execute("UPDATE users SET department = ? WHERE id = ?", (department, user_id))
+        conn.execute(
+            "UPDATE users SET is_department_head = CASE WHEN department IS ? THEN is_department_head ELSE 0 END, "
+            "department = ? WHERE id = ?",
+            (department, department, user_id),
+        )
         conn.commit()
         return get_user_by_id(user_id)
     finally:

@@ -19,11 +19,14 @@ def set_job_status(
     step: str | None = None,
     error: str | None = None,
     progress: int | None = None,
+    owner: str | None = None,
 ) -> None:
     r = _get_redis()
     key = f"job:{job_id}"
     r.hset(key, "status", status)
     r.hset(key, "updated_at", str(time.time()))
+    if owner is not None:
+        r.hset(key, "owner", owner)
     if step is not None:
         r.hset(key, "step", step)
     if error is not None:

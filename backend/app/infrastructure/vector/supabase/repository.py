@@ -1,7 +1,10 @@
 import os
 import re
+from collections.abc import Callable
 
 from supabase import Client, create_client
+
+from app.shared.security.permissions import name_key
 
 # PDF text extraction leaves standalone page-marker chunks (e.g. "[Page 1]")
 # with no real content — dropping them here stops them from being surfaced
@@ -12,13 +15,6 @@ _JUNK_CONTENT_RE = re.compile(r"^\s*\[?page\s*\d+\]?\s*$", re.IGNORECASE)
 def _is_junk_chunk(content: str | None) -> bool:
     text = (content or "").strip()
     return len(text) < 20 or bool(_JUNK_CONTENT_RE.match(text))
-
-
-_CONFIDENTIAL_LEVELS = {"confidential", "secret"}
-
-
-def _is_confidential(chunk: dict) -> bool:
-    return (chunk.get("metadata") or {}).get("sensitivity") in _CONFIDENTIAL_LEVELS
 
 
 def _get_client() -> Client:
@@ -102,7 +98,7 @@ def find_documents_by_filename(collection: str, filename: str, exclude_document_
         if row["document_id"] == exclude_document_id:
             continue
         source = (row.get("metadata") or {}).get("source", "")
-        if source.split("/")[-1].split("\\")[-1] == filename:
+        if name_key(source.split("/")[-1].split("\\")[-1]) == name_key(filename):
             matches.add(row["document_id"])
     return list(matches)
 
@@ -163,16 +159,17 @@ def delete_document(document_id: str) -> None:
     _get_client().table("chunks").delete().eq("document_id", document_id).execute()
 
 
-def get_document_collection(document_id: str) -> str | None:
-    result = (
-        _get_client().table("chunks")
-        .select("collection")
-        .eq("document_id", document_id)
-        .limit(1)
-        .execute()
-    )
-    rows = result.data or []
-    return rows[0]["collection"] if rows else None
+def get_document_access(document_id: str) -> dict | None:
+    """What the permission checks need to know about a document. None if it does not exist."""
+    rows = _get_client().table("chunks").select("collection, metadata").eq("document_id", document_id).limit(1).execute().data
+    if not rows:
+        return None
+    meta = rows[0].get("metadata") or {}
+    return {
+        "collection": rows[0].get("collection") or "default",
+        "sensitivity": meta.get("sensitivity", "internal"),
+        "filename": (meta.get("source") or "").split("/")[-1].split("\\")[-1],
+    }
 
 
 def get_document_file_path(document_id: str) -> str | None:
@@ -219,7 +216,7 @@ def upsert_chunks(rows: list[dict]) -> None:
 def filename_search_chunks(
     name_tokens: list[str],
     collections: list[str] | None = None,
-    exclude_confidential: bool = False,
+    can_see: Callable[[dict], bool] | None = None,
 ) -> list[dict]:
     """
     Fetch chunks from documents whose filename (metadata->source) matches a token.
@@ -242,8 +239,8 @@ def filename_search_chunks(
         if collections:
             q = q.in_("collection", collections)
         rows = q.execute().data or []
-        if exclude_confidential:
-            rows = [r for r in rows if not _is_confidential(r)]
+        if can_see:
+            rows = [r for r in rows if can_see(r)]
         if not rows:
             continue
         # A token matching this many distinct documents isn't actually naming a
@@ -269,7 +266,7 @@ def keyword_search_chunks(
     keywords: list[str],
     match_count: int = 6,
     collections: list[str] | None = None,
-    exclude_confidential: bool = False,
+    can_see: Callable[[dict], bool] | None = None,
 ) -> list[dict]:
     """Full-text ilike search for exact codes/identifiers that semantic search misses."""
     client = _get_client()
@@ -285,7 +282,7 @@ def keyword_search_chunks(
             q = q.in_("collection", collections)
         rows = q.execute().data or []
         for row in rows:
-            if row.get("id") not in seen_ids and not (exclude_confidential and _is_confidential(row)):
+            if row.get("id") not in seen_ids and (can_see is None or can_see(row)):
                 row["similarity"] = 0.5
                 results.append(row)
                 seen_ids.add(row["id"])
@@ -297,7 +294,7 @@ def search_chunks(
     match_count: int = 15,
     threshold: float = 0.3,
     collections: list[str] | None = None,
-    exclude_confidential: bool = False,
+    can_see: Callable[[dict], bool] | None = None,
     expand_context: bool = True,
 ) -> list[dict]:
     params = {
@@ -314,25 +311,18 @@ def search_chunks(
 
     # Enforce collection filter client-side — defense against the RPC ignoring it.
     if collections:
-        hit_doc_ids = list({h.get("document_id") for h in hits if h.get("document_id")})
-        if hit_doc_ids:
-            allowed_rows = (
-                client.table("chunks")
-                .select("document_id")
-                .in_("collection", collections)
-                .in_("document_id", hit_doc_ids)
-                .limit(len(hit_doc_ids))
-                .execute()
-            )
-            allowed = {r["document_id"] for r in (allowed_rows.data or [])}
-            hits = [h for h in hits if h.get("document_id") in allowed]
+        # Asked by chunk id, so a document with many chunks cannot push the others out of the result.
+        hit_ids = [h["id"] for h in hits if h.get("id")]
+        rows = client.table("chunks").select("id, collection").in_("id", hit_ids).execute().data or []
+        folder_of = {r["id"]: r.get("collection") for r in rows}
+        hits = [{**h, "collection": folder_of[h["id"]]} for h in hits if folder_of.get(h.get("id")) in collections]
         if not hits:
             return []
 
-    # Drop confidential/secret hits before the section/neighbor expansion below,
+    # Drop hits the user may not read before the section/neighbor expansion below,
     # so a doc the user can't see never pulls in extra chunks through it either.
-    if exclude_confidential:
-        hits = [h for h in hits if not _is_confidential(h)]
+    if can_see:
+        hits = [h for h in hits if can_see(h)]
         if not hits:
             return []
 

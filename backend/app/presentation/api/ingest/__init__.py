@@ -8,20 +8,20 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.infrastructure.queue.redis.publisher import publish, set_job_status, get_job_status
+from app.infrastructure.storage.local.admin_audit_store import log_admin_action
 from app.infrastructure.storage.local.rename_requests_store import (
     create_request, get_request, list_requests, resolve_request,
 )
 from app.infrastructure.vector.supabase.repository import (
     list_documents, delete_document, list_collections,
     rename_collection, delete_collection_docs, move_document_collection,
-    get_document_file_path, relink_document_file, get_document_collection,
+    get_document_file_path, relink_document_file, get_document_access,
     set_document_sensitivity, find_duplicate_document, find_documents_by_filename,
 )
 from app.presentation.api.auth import get_collections, get_current_user, require_admin_or_executive
 from app.shared.security.permissions import (
-    department_of as _department_of,
-    has_write_authority as _has_kb_authority,
-    can_see_confidential,
+    canonical_department, can_read_collection, can_read_document, clean_collection,
+    has_write_authority, is_admin_or_leadership, is_department_head, match_collection, owning_department,
 )
 
 router = APIRouter(prefix="/ingest", tags=["ingest"], dependencies=[Depends(get_current_user)])
@@ -45,6 +45,10 @@ async def upload(
         raise HTTPException(status_code=400, detail=f"File type {ext} not supported")
     if sensitivity not in ALLOWED_SENSITIVITY:
         raise HTTPException(status_code=400, detail=f"sensitivity must be one of {sorted(ALLOWED_SENSITIVITY)}")
+    collection = _existing_folder(collection) or "default"
+    if not can_read_collection(user, collection):
+        raise HTTPException(status_code=403, detail="Không có quyền tải tài liệu vào thư mục này")
+    has_authority = has_write_authority(user, collection)
 
     job_id = str(uuid.uuid4())
     document_id = str(uuid.uuid4())
@@ -87,9 +91,12 @@ async def upload(
     # it for cleanup once the new version's chunks are confirmed persisted (see
     # embedding_worker.py) rather than deleting it up front, so a failed
     # re-upload doesn't leave zero copies of the document behind.
-    replaces_document_ids = find_documents_by_filename(collection, file.filename, exclude_document_id=document_id)
+    # Without authority over the folder the old version stays until a reviewer approves the new one.
+    replaces_document_ids = (
+        find_documents_by_filename(collection, file.filename, exclude_document_id=document_id) if has_authority else []
+    )
 
-    set_job_status(job_id, status="queued", step="ocr", progress=0)
+    set_job_status(job_id, status="queued", step="ocr", progress=0, owner=user["id"])
     publish("queue:ocr", {
         "job_id": job_id,
         "document_id": document_id,
@@ -104,25 +111,28 @@ async def upload(
     # Uploads go live immediately (no upload-blocking review), but anyone without
     # direct authority over this folder still needs someone to sign off after the
     # fact — rejecting removes the document again.
-    if not _has_kb_authority(user, collection):
+    if not has_authority:
         create_request(user["id"], user["email"], "add", collection, document_id=document_id, filename=file.filename)
 
     return {"job_id": job_id, "document_id": document_id, "status": "queued"}
 
 
-@router.get("/jobs/{job_id}")
-def job_status(job_id: str):
+def _own_job(job_id: str, user: dict) -> dict:
+    """An upload job is visible to the person who started it and to admins."""
     status = get_job_status(job_id)
-    if not status:
+    if not status or (status.get("owner") != user["id"] and user["role"] != "admin"):
         raise HTTPException(status_code=404, detail="Job not found")
-    return status
+    return {k: v for k, v in status.items() if k != "owner"}
+
+
+@router.get("/jobs/{job_id}")
+def job_status(job_id: str, user: dict = Depends(get_current_user)):
+    return _own_job(job_id, user)
 
 
 @router.delete("/jobs/{job_id}")
-def cancel_job(job_id: str):
-    status = get_job_status(job_id)
-    if not status:
-        raise HTTPException(status_code=404, detail="Job not found")
+def cancel_job(job_id: str, user: dict = Depends(get_current_user)):
+    status = _own_job(job_id, user)
     if status.get("status") in ("completed", "failed"):
         raise HTTPException(status_code=409, detail="Job already finished")
     set_job_status(job_id, status="failed", error="Cancelled by user")
@@ -131,23 +141,43 @@ def cancel_job(job_id: str):
 
 @router.get("/documents")
 def documents(collections: list[str] | None = Depends(get_collections), user: dict = Depends(get_current_user)):
-    docs = list_documents(collections)
-    if not can_see_confidential(user):
-        docs = [d for d in docs if d.get("sensitivity") not in ("confidential", "secret")]
-    return docs
+    # The path on the server's disk stays on the server.
+    return [
+        {k: v for k, v in d.items() if k != "file_path"}
+        for d in list_documents(collections) if can_read_document(user, d.get("collection"), d.get("sensitivity"))
+    ]
+
+
+def _document_or_404(document_id: str, user: dict) -> dict:
+    """Where a document is filed and how sensitive it is. A document the user may not read
+    looks the same as one that does not exist."""
+    access = get_document_access(document_id)
+    if not access or not can_read_document(user, access["collection"], access["sensitivity"]):
+        raise HTTPException(status_code=404, detail="Document not found")
+    return access
+
+
+def _managed_document(document_id: str, user: dict, detail: str) -> dict:
+    access = _document_or_404(document_id, user)
+    if not has_write_authority(user, access["collection"]):
+        raise HTTPException(status_code=403, detail=detail)
+    return access
+
+
+def _existing_folder(name: str) -> str:
+    """The folder to use for a name typed or sent in any letter case."""
+    return match_collection(name, ["default"] + [c["name"] for c in list_collections()])
+
+
+def _log(user: dict, action: str, **details) -> None:
+    log_admin_action(user, action, details=details)
 
 
 @router.delete("/documents/{document_id}")
 def delete_doc(document_id: str, user: dict = Depends(get_current_user)):
-    collection = get_document_collection(document_id)
-    # Fail closed if the document can't be found — admin-only in that edge case,
-    # since there's no collection to check department authority against.
-    if collection:
-        if not _has_kb_authority(user, collection):
-            raise HTTPException(status_code=403, detail="Không có quyền xóa trực tiếp — hãy gửi yêu cầu xóa")
-    elif user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    access = _managed_document(document_id, user, "Không có quyền xóa trực tiếp, hãy gửi yêu cầu xóa")
     delete_document(document_id)
+    _log(user, "delete_document", document_id=document_id, filename=access["filename"], collection=access["collection"])
     return {"ok": True}
 
 
@@ -159,21 +189,16 @@ class SensitivityBody(BaseModel):
 def update_document_sensitivity(document_id: str, body: SensitivityBody, user: dict = Depends(get_current_user)):
     if body.sensitivity not in ALLOWED_SENSITIVITY:
         raise HTTPException(status_code=400, detail=f"sensitivity must be one of {sorted(ALLOWED_SENSITIVITY)}")
-    collection = get_document_collection(document_id)
-    if collection:
-        if not _has_kb_authority(user, collection):
-            raise HTTPException(status_code=403, detail="Không có quyền đổi mức độ bảo mật tài liệu này")
-    elif user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    access = _managed_document(document_id, user, "Không có quyền đổi mức độ bảo mật tài liệu này")
     affected = set_document_sensitivity(document_id, body.sensitivity)
-    if affected == 0:
-        raise HTTPException(status_code=404, detail="Document not found")
+    _log(user, "change_sensitivity", document_id=document_id, filename=access["filename"],
+         before=access["sensitivity"], after=body.sensitivity)
     return {"ok": True, "chunks_updated": affected}
 
 
 @router.get("/collections")
-def get_kb_collections():
-    return list_collections()
+def get_kb_collections(user: dict = Depends(get_current_user)):
+    return [c for c in list_collections() if can_read_collection(user, c["name"])]
 
 
 class RenameCollectionBody(BaseModel):
@@ -185,26 +210,36 @@ class MoveDocumentBody(BaseModel):
 
 
 @router.patch("/collections/{name:path}")
-def rename_collection_route(name: str, body: RenameCollectionBody, _user: dict = Depends(require_admin_or_executive)):
-    if not body.new_name.strip():
+def rename_collection_route(name: str, body: RenameCollectionBody, user: dict = Depends(require_admin_or_executive)):
+    new_name = clean_collection(body.new_name)
+    if not new_name:
         raise HTTPException(status_code=400, detail="new_name cannot be empty")
-    rename_collection(name, body.new_name.strip())
+    rename_collection(name, new_name)
+    _log(user, "rename_folder", before=name, after=new_name)
     return {"ok": True}
 
 
 @router.delete("/collections/{name:path}")
 def delete_collection_route(name: str, user: dict = Depends(get_current_user)):
-    if not _has_kb_authority(user, name):
-        raise HTTPException(status_code=403, detail="Không có quyền xóa trực tiếp — hãy gửi yêu cầu xóa")
+    if not has_write_authority(user, name):
+        raise HTTPException(status_code=403, detail="Không có quyền xóa trực tiếp, hãy gửi yêu cầu xóa")
     delete_collection_docs(name)
+    _log(user, "delete_folder", collection=name)
     return {"ok": True}
 
 
 @router.patch("/documents/{document_id}/collection")
-def move_document_route(document_id: str, body: MoveDocumentBody):
-    if not body.collection.strip():
+def move_document_route(document_id: str, body: MoveDocumentBody, user: dict = Depends(get_current_user)):
+    target = _existing_folder(body.collection)
+    if not target:
         raise HTTPException(status_code=400, detail="collection cannot be empty")
-    move_document_collection(document_id, body.collection.strip())
+    # Moving takes a document out of one folder and publishes it in another, so both count.
+    access = _managed_document(document_id, user, "Không có quyền chuyển tài liệu này")
+    if not has_write_authority(user, target):
+        raise HTTPException(status_code=403, detail="Không có quyền chuyển tài liệu vào thư mục đó")
+    move_document_collection(document_id, target)
+    _log(user, "move_document", document_id=document_id, filename=access["filename"],
+         before=access["collection"], after=target)
     return {"ok": True}
 
 
@@ -225,14 +260,24 @@ class RejectRequestBody(BaseModel):
 
 @router.post("/rename-requests")
 def create_rename_request(body: RenameRequestBody, user: dict = Depends(get_current_user)):
-    if not body.new_name.strip():
+    new_name = clean_collection(body.new_name)
+    if not new_name:
         raise HTTPException(status_code=400, detail="new_name cannot be empty")
-    return create_request(user["id"], user["email"], "rename", body.collection, new_name=body.new_name.strip())
+    if not can_read_collection(user, body.collection):
+        raise HTTPException(status_code=404, detail="Folder not found")
+    return create_request(user["id"], user["email"], "rename", body.collection, new_name=new_name)
 
 
 @router.post("/delete-requests")
 def create_delete_request(body: DeleteRequestBody, user: dict = Depends(get_current_user)):
-    return create_request(user["id"], user["email"], "delete", body.collection, document_id=body.document_id, filename=body.filename)
+    if body.document_id:
+        # The folder decides who may approve, so it comes from the document and not from the request.
+        access = _document_or_404(body.document_id, user)
+        return create_request(user["id"], user["email"], "delete", access["collection"],
+                              document_id=body.document_id, filename=access["filename"])
+    if not can_read_collection(user, body.collection):
+        raise HTTPException(status_code=404, detail="Folder not found")
+    return create_request(user["id"], user["email"], "delete", body.collection)
 
 
 @router.get("/rename-requests")
@@ -240,20 +285,23 @@ def get_kb_requests(user: dict = Depends(get_current_user)):
     # Admins and Ban Giám đốc see every request. A department head additionally
     # sees every request for their own department (not just ones they filed).
     # Everyone else only sees their own, to check on status/reason.
-    is_admin_reviewer = user["role"] == "admin" or user.get("department") == "Ban Giám đốc"
-    if is_admin_reviewer:
+    if is_admin_or_leadership(user):
         return list_requests()
     own = list_requests(requester_id=user["id"])
-    if not user.get("is_department_head"):
+    if not is_department_head(user):
         return own
-    dept = user.get("department")
+    dept = canonical_department(user.get("department"))
     all_requests = list_requests()
     own_ids = {r["id"] for r in own}
-    return own + [r for r in all_requests if r["id"] not in own_ids and _department_of(r["collection"]) == dept]
+    return own + [r for r in all_requests if r["id"] not in own_ids and owning_department(r["collection"]) == dept]
 
 
 def _require_reviewer(user: dict, req: dict) -> None:
-    if not _has_kb_authority(user, req["collection"]):
+    """The reviewer needs authority where the document is now, not only where it was when
+    the request was filed."""
+    access = get_document_access(req["document_id"]) if req["document_id"] else None
+    folders = {req["collection"], access["collection"] if access else req["collection"]}
+    if not all(has_write_authority(user, folder) for folder in folders):
         raise HTTPException(status_code=403, detail="Không có quyền duyệt yêu cầu này")
 
 
@@ -265,7 +313,7 @@ def approve_kb_request(request_id: str, user: dict = Depends(get_current_user)):
     if req["status"] != "pending":
         raise HTTPException(status_code=409, detail="Request already resolved")
     if req["request_type"] == "rename":
-        if user["role"] != "admin" and user.get("department") != "Ban Giám đốc":
+        if not is_admin_or_leadership(user):
             raise HTTPException(status_code=403, detail="Admin or Ban Giám đốc access required")
         rename_collection(req["collection"], req["new_name"])
     elif req["request_type"] == "delete":
@@ -276,7 +324,12 @@ def approve_kb_request(request_id: str, user: dict = Depends(get_current_user)):
             delete_collection_docs(req["collection"])
     elif req["request_type"] == "add":
         _require_reviewer(user, req)
-        # Already live since upload time — approving just confirms it stays.
+        # Already live since upload time. Approving confirms it and retires older versions.
+        if not get_document_access(req["document_id"]):
+            raise HTTPException(status_code=409, detail="Tài liệu chưa xử lý xong")
+        for old_id in find_documents_by_filename(req["collection"], req["filename"] or "", exclude_document_id=req["document_id"]):
+            delete_document(old_id)
+    _log(user, f"approve_{req['request_type']}", request_id=request_id, collection=req["collection"], filename=req["filename"])
     return resolve_request(request_id, "approved", user["id"])
 
 
@@ -290,13 +343,14 @@ def reject_kb_request(request_id: str, body: RejectRequestBody, user: dict = Dep
     if req["status"] != "pending":
         raise HTTPException(status_code=409, detail="Request already resolved")
     if req["request_type"] == "rename":
-        if user["role"] != "admin" and user.get("department") != "Ban Giám đốc":
+        if not is_admin_or_leadership(user):
             raise HTTPException(status_code=403, detail="Admin or Ban Giám đốc access required")
     else:
         _require_reviewer(user, req)
         if req["request_type"] == "add" and req["document_id"]:
             # The document already went live at upload time — rejecting undoes that.
             delete_document(req["document_id"])
+    _log(user, f"reject_{req['request_type']}", request_id=request_id, collection=req["collection"], filename=req["filename"])
     return resolve_request(request_id, "rejected", user["id"], body.reason.strip())
 
 
@@ -313,7 +367,8 @@ _INLINE_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".gif", ".webp
 
 
 @router.get("/documents/{document_id}/file")
-def serve_document_file(document_id: str):
+def serve_document_file(document_id: str, user: dict = Depends(get_current_user)):
+    _document_or_404(document_id, user)
     file_path = get_document_file_path(document_id)
     if not file_path:
         raise HTTPException(status_code=410, detail="Source file was not preserved on upload — re-upload to enable viewing.")
@@ -329,7 +384,8 @@ def serve_document_file(document_id: str):
 
 
 @router.post("/documents/{document_id}/relink")
-async def relink_document(document_id: str, file: UploadFile = File(...)):
+async def relink_document(document_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    access = _managed_document(document_id, user, "Không có quyền thay file của tài liệu này")
     ext = Path(file.filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"File type {ext} not supported")
@@ -341,4 +397,5 @@ async def relink_document(document_id: str, file: UploadFile = File(...)):
     if affected == 0:
         new_path.unlink(missing_ok=True)
         raise HTTPException(status_code=404, detail="Document not found")
-    return {"ok": True, "chunks_updated": affected, "file_path": str(new_path)}
+    _log(user, "replace_file", document_id=document_id, filename=access["filename"], collection=access["collection"])
+    return {"ok": True, "chunks_updated": affected}

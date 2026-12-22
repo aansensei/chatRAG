@@ -13,7 +13,7 @@ the live integrations are inlined where they're used.
 | `storage/minio/` | Empty | planned for prod |
 | `embedding/` | Empty (logic in `shared/utils/embedders/text_embedder.py`) | |
 | `llm/` | Empty (logic in `application/retrieval/ask_question.py`) | Ollama + Groq calls inlined there |
-| `ocr/` | Empty (logic in `shared/utils/extractors/ocr_extractor.py`) | PaddleOCR |
+| `ocr/` | Empty (logic in `shared/utils/extractors/ocr_extractor.py`) | EasyOCR |
 | `parser/` | Empty (logic in `shared/utils/extractors/`) | |
 | `classifier/` | Empty | document sensitivity labeling — planned |
 | `database/` | Empty | Supabase is queried directly via REST, no SQLAlchemy |

@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -98,10 +99,22 @@ _SKIP_ENTITY_TYPES = {"date"}
 _MIN_ENTITY_NAME_LEN = 3
 
 
-def get_relevant_facts(question: str, collections: list[str], max_facts: int = 15) -> list[str]:
+def _visible_chunk_ids(chunk_ids: list[str], can_see: Callable[[dict], bool]) -> set[str]:
+    if not chunk_ids:
+        return set()
+    rows = _with_retry(
+        lambda: _get_client().table("chunks").select("id, collection, metadata").in_("id", chunk_ids).execute().data
+    ) or []
+    return {r["id"] for r in rows if can_see(r)}
+
+
+def get_relevant_facts(
+    question: str, collections: list[str], max_facts: int = 15, can_see: Callable[[dict], bool] | None = None,
+) -> list[str]:
     """Cheap substring match of entity names against the question, then pull their
     1-hop relations — gives the LLM cross-document facts a single retrieved chunk
     wouldn't contain. Used by ask_question.py for collections with a pre-built graph.
+    With can_see, a fact is returned only if the user may read the excerpt it was taken from.
     """
     client = _get_client()
     q_lower = question.lower()
@@ -130,7 +143,7 @@ def get_relevant_facts(question: str, collections: list[str], max_facts: int = 1
     relations = (
         _with_retry(
             lambda: client.table("graph_relations")
-            .select("source_entity_id, target_entity_id, relation")
+            .select("source_entity_id, target_entity_id, relation, chunk_id")
             .in_("collection", collections)
             .or_(f"source_entity_id.in.({id_list}),target_entity_id.in.({id_list})")
             .limit(max_facts * 2)
@@ -139,6 +152,10 @@ def get_relevant_facts(question: str, collections: list[str], max_facts: int = 1
         )
         or []
     )
+
+    if can_see:
+        visible = _visible_chunk_ids(list({r["chunk_id"] for r in relations if r.get("chunk_id")}), can_see)
+        relations = [r for r in relations if r.get("chunk_id") in visible]
 
     facts: list[str] = []
     seen: set[tuple[str, str, str]] = set()

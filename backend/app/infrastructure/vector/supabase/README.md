@@ -17,7 +17,7 @@ One table: `chunks`.
 | `section_title` | text | Heading, if detected |
 | `token_count` | int | For budgeting |
 | `metadata` | jsonb | `{source, file_path, pages, ...}` |
-| `embedding` | vector(768) | `multilingual-e5-base` output |
+| `embedding` | vector(1024) | `BAAI/bge-m3` output |
 | `collection` | text | Folder name (or `"default"`) |
 
 An RPC `match_chunks(query_embedding, match_threshold, match_count, filter_collections)`
@@ -54,7 +54,7 @@ performs the cosine search and returns rows with a `similarity` score.
   all sibling chunks in the same section are loaded; otherwise the next
   5 chunks by index are loaded. This gives the LLM coherent context blocks
   instead of orphan paragraphs.
-- Embeddings are vector(768) — change `multilingual-e5-base` -> something
+- Embeddings are vector(1024): change `BAAI/bge-m3` -> something
   else and you need to re-create the table and re-embed.
 
 ---

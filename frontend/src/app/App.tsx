@@ -168,6 +168,9 @@ const UI_STRINGS = {
     exportedToast: (name: string) => `Đã xuất "${name}"`,
     tableColItem: "Mục",
     tableColContent: "Nội dung",
+    sourceMatch: "khớp với nguồn",
+    sourceMatchBar: "Khớp với câu trả lời",
+    sourceMatchHint: "Phần con số, tên và ý trong câu trả lời có thật trong tài liệu được trích",
     noAnswerReturned: "Không nhận được phản hồi từ model — thử lại hoặc đổi sang model khác.",
     feedbackGoodTitle: "Câu trả lời hữu ích",
     feedbackBadTitle: "Câu trả lời chưa tốt",
@@ -347,6 +350,9 @@ const UI_STRINGS = {
     exportedToast: (name: string) => `Exported "${name}"`,
     tableColItem: "Item",
     tableColContent: "Content",
+    sourceMatch: "found in sources",
+    sourceMatchBar: "Match with the answer",
+    sourceMatchHint: "How much of the answer's figures, names and wording is really in the cited documents",
     noAnswerReturned: "No response from the model — try again or switch to a different model.",
     feedbackGoodTitle: "Good response",
     feedbackBadTitle: "Bad response",
@@ -526,6 +532,9 @@ const UI_STRINGS = {
     exportedToast: (name: string) => `已导出 "${name}"`,
     tableColItem: "项目",
     tableColContent: "内容",
+    sourceMatch: "与来源相符",
+    sourceMatchBar: "与回答的匹配度",
+    sourceMatchHint: "回答中的数字、名称和内容在引用文档中的实际占比",
     noAnswerReturned: "模型未返回响应 — 请重试或切换其他模型。",
     feedbackGoodTitle: "回答很有帮助",
     feedbackBadTitle: "回答不太好",
@@ -705,6 +714,9 @@ const UI_STRINGS = {
     exportedToast: (name: string) => `"${name}" をエクスポートしました`,
     tableColItem: "項目",
     tableColContent: "内容",
+    sourceMatch: "出典と一致",
+    sourceMatchBar: "回答との一致度",
+    sourceMatchHint: "回答の数値・名称・内容のうち、引用文書に実際に含まれる割合",
     noAnswerReturned: "モデルから応答がありませんでした — 再試行するか、別のモデルに切り替えてください。",
     feedbackGoodTitle: "役に立った回答",
     feedbackBadTitle: "不十分な回答",
@@ -837,6 +849,8 @@ type KBDocument = {
 
 type Source = {
   id: string;
+  // The [N] used for this document in the answer. Chats saved without it use the list position.
+  number?: number;
   title: string;
   type: "pdf" | "database" | "doc";
   excerpt: string;
@@ -1225,13 +1239,20 @@ function SourceIcon({ type }: { type: Source["type"] }) {
   return <BookOpen size={11} className="shrink-0" />;
 }
 
+function sourceNumber(sources: Source[], source: Source): number {
+  return source.number ?? sources.indexOf(source) + 1;
+}
+
+function matchColor(value: number): string {
+  return value >= 75 ? "#10b981" : value >= 55 ? "#f59e0b" : "#ef4444";
+}
+
 function ConfidenceDot({ value }: { value: number }) {
-  const color = value >= 90 ? "#10b981" : value >= 75 ? "#f59e0b" : "#ef4444";
   return (
     <span
       className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
-      style={{ backgroundColor: color }}
-      title={`${value}% confidence`}
+      style={{ backgroundColor: matchColor(value) }}
+      title={`${value}%`}
     />
   );
 }
@@ -1299,13 +1320,16 @@ function renderLatex(tex: string, display: boolean): string {
   return display ? `$$${tex}$$` : `$${tex}$`;
 }
 
+// Between single dollar signs is math only if no space touches them inside and no digit follows
+// the closing one, so "$45 at home and $70 abroad" stays two amounts of money.
+export const INLINE_SPLIT_RE = /(\$\$[\s\S]+?\$\$|\$(?!\s)[^$\n]*?[^$\s]\$(?!\d)|\[\d+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
+
 function InlineContent({ text, sources, onSourceClick }: {
   text: string;
   sources?: Source[];
   onSourceClick: (s: Source) => void;
 }) {
-  const SPLIT_RE = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\[\d+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
-  const parts = text.split(SPLIT_RE);
+  const parts = text.split(INLINE_SPLIT_RE);
 
   return (
     <>
@@ -1318,7 +1342,7 @@ function InlineContent({ text, sources, onSourceClick }: {
         const cm = part.match(/^\[(\d+)\]$/);
         if (cm) {
           const n = parseInt(cm[1], 10);
-          const src = sources?.[n - 1];
+          const src = sources?.find((x) => sourceNumber(sources, x) === n);
           if (src) {
             return (
               <button key={i} onClick={() => onSourceClick(src)} title={src.title}
@@ -1594,10 +1618,11 @@ function ChatMessage({
 
   const handleCitationClick = (src: Source) => {
     if (!message.sources) return;
-    const n = message.sources.indexOf(src) + 1;
-    if (n <= 0) return;
+    const position = message.sources.indexOf(src) + 1;
+    if (position <= 0) return;
+    const n = sourceNumber(message.sources, src);
 
-    if (n > 3) {
+    if (position > 3) {
       setSourcesExpanded(true);
     }
 
@@ -1611,7 +1636,7 @@ function ChatMessage({
           el.classList.remove("source-card-highlight");
         }, 800);
       }
-    }, n > 3 ? 100 : 0);
+    }, position > 3 ? 100 : 0);
   };
 
   if (message.role === "user") {
@@ -1716,8 +1741,8 @@ function ChatMessage({
         </div>
 
         {message.confidence !== undefined && message.confidence !== null && message.confidence >= 0.55 && (
-          <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium mb-2.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)", color: "#86868B" }}>
-            <span>◈ {Math.round(message.confidence * 100)}% confidence</span>
+          <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium mb-2.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)", color: "#86868B" }} title={S.sourceMatchHint}>
+            <span>◈ {Math.round(message.confidence * 100)}% {S.sourceMatch}</span>
           </div>
         )}
 
@@ -1775,7 +1800,7 @@ function ChatMessage({
             <div className="mt-3">
               <div className="flex flex-wrap gap-2">
                 {visible.map((src) => {
-                  const n = message.sources!.indexOf(src) + 1;
+                  const n = sourceNumber(message.sources!, src);
                   return (
                     <SourceChip
                       key={src.id}
@@ -2179,7 +2204,7 @@ function SourcePanel({ source, uiLang = "vi", onClose, onOpenDoc, onViewInApp }:
                 {source.title}
               </p>
               <p className="text-[11px] flex items-center gap-1.5" style={{ color: "#86868B" }}>
-                {source.date}{source.page ? ` · Page ${source.page}` : ""}
+                {source.page ? `Page ${source.page}` : ""}
                 {source.sensitivity && _SOURCE_SENSITIVITY_BADGE[source.sensitivity] && (
                   <span
                     className="text-[9px] font-medium px-1.5 py-0.5 rounded"
@@ -2205,8 +2230,8 @@ function SourcePanel({ source, uiLang = "vi", onClose, onOpenDoc, onViewInApp }:
         {/* Confidence bar */}
         <div className="px-6 py-3 shrink-0" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[11px]" style={{ color: "#86868B" }}>Retrieval Confidence</span>
-            <span className="text-[11px] font-medium" style={{ color: source.confidence >= 90 ? "#10b981" : "#f59e0b" }}>
+            <span className="text-[11px]" style={{ color: "#86868B" }} title={UI_STRINGS[uiLang].sourceMatchHint}>{UI_STRINGS[uiLang].sourceMatchBar}</span>
+            <span className="text-[11px] font-medium" style={{ color: matchColor(source.confidence) }}>
               {source.confidence}%
             </span>
           </div>
@@ -2215,9 +2240,7 @@ function SourcePanel({ source, uiLang = "vi", onClose, onOpenDoc, onViewInApp }:
               className="h-1 rounded-full transition-all duration-500"
               style={{
                 width: `${source.confidence}%`,
-                background: source.confidence >= 90
-                  ? "linear-gradient(90deg, #059669, #10b981)"
-                  : "linear-gradient(90deg, #d97706, #f59e0b)",
+                background: matchColor(source.confidence),
               }}
             />
           </div>
@@ -2303,7 +2326,7 @@ function SourcePanel({ source, uiLang = "vi", onClose, onOpenDoc, onViewInApp }:
               ) : note.kind === "error" ? (
                 <span className="text-[12.5px]" style={{ color: "#86868B" }}>{NS.error}</span>
               ) : (
-                <span className="selectable-text whitespace-pre-wrap text-[12.5px]">{note.text}</span>
+                <div className="selectable-text text-[12.5px]"><MarkdownRenderer content={note.text} onSourceClick={() => {}} /></div>
               )}
             </div>
           </div>
@@ -2359,18 +2382,20 @@ function EmptyState({ onSuggestion, suggestions, loadingSuggestions }: {
   loadingSuggestions: boolean;
 }) {
   return (
-    <div className="flex-1 flex flex-col items-center px-6 py-6">
-      <div className="flex-1" />
+    <div className="min-h-full flex flex-col items-center justify-center gap-8 px-6 pt-6 pb-14">
       <div className="w-full max-w-2xl flex items-center justify-center" style={{ minHeight: 64 }}>
         <TypewriterSubtitle />
       </div>
-      <div className="flex-1" />
 
       {/* Suggestion cards */}
-      <div className="grid grid-cols-2 gap-3 w-full max-w-xl pb-6">
+      <div className="grid grid-cols-2 gap-3 w-full max-w-xl">
         {loadingSuggestions
           ? [...Array(4)].map((_, i) => (
-              <div key={i} className="h-[84px] rounded-2xl animate-pulse" style={{ background: "rgba(28,28,30,0.5)", border: "1px solid rgba(255,255,255,0.05)" }} />
+              <div key={i} className="flex flex-col gap-3 p-4 rounded-2xl animate-pulse" style={{ background: "rgba(28,28,30,0.7)", border: "1px solid rgba(255,255,255,0.07)" }}>
+                <div className="w-7 h-7 rounded-lg" style={{ background: "rgba(59,130,246,0.12)" }} />
+                <div className="h-2.5 w-3/4 rounded-full" style={{ background: "rgba(255,255,255,0.10)" }} />
+                <div className="h-2 w-1/2 rounded-full" style={{ background: "rgba(255,255,255,0.06)" }} />
+              </div>
             ))
           : suggestions.map((s, i) => {
               const Icon = SUGGESTION_ICONS[i % SUGGESTION_ICONS.length];
@@ -3923,13 +3948,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   // else needs to go through the (not yet built) approval workflow instead of
   // renaming freely.
   const canRenameFolders = currentUser?.role === "admin" || currentUser?.department === "Ban Giám đốc";
-  // Mirrors the backend's _has_kb_authority: admins and Ban Giám đốc can add/delete
-  // anywhere; a department head can do the same but only within their own
-  // department's folder. Everyone else has to file a request instead.
+  // Mirrors has_write_authority in the backend's permissions.py, which decides in the end:
+  // admins and Ban Giám đốc can add/delete anywhere, a department head only in their own
+  // department's folder and its subfolders. Everyone else has to file a request instead.
   const canActOnCollection = (collection: string) => {
     if (currentUser?.role === "admin" || currentUser?.department === "Ban Giám đốc") return true;
-    const department = collection.split("/").pop();
-    return !!currentUser?.is_department_head && currentUser?.department === department;
+    const departments = DEPARTMENT_OPTIONS.map((d) => d.value.toLowerCase());
+    const owner = collection.toLowerCase().split("/").map((part) => part.trim()).reverse().find((part) => departments.includes(part));
+    return !!currentUser?.is_department_head && !!owner && currentUser?.department?.toLowerCase() === owner;
   };
   const [chats, setChats] = useState<Chat[]>(() => loadChatsFromStorage(currentUser?.id));
   const [chatsSynced, setChatsSynced] = useState(false);
@@ -4615,11 +4641,12 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
   }, [fetchCollections, loadKbDocs]);
 
   const moveDocument = useCallback(async (docId: string, targetCollection: string) => {
-    await fetch(`/ingest/documents/${docId}/collection`, {
+    const res = await fetch(`/ingest/documents/${docId}/collection`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ collection: targetCollection }),
     });
+    if (!res.ok) addToast((await res.json().catch(() => null))?.detail || "Move failed", "error");
     setMovingDoc(null);
     await fetchCollections();
     await loadKbDocs();
@@ -5451,13 +5478,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       const decoder = new TextDecoder();
       let buffer = "";
 
-      const mapSrc = (s: { id: string; content: string; section?: string; similarity: number; filename: string; document_id?: string; sensitivity?: Source["sensitivity"]; page?: number | null }, i: number): Source => ({
+      const mapSrc = (s: { id: string | number; content: string; section?: string; similarity?: number; filename: string; document_id?: string; sensitivity?: Source["sensitivity"]; page?: number | null }, i: number): Source => ({
         id: `src-${Date.now()}-${i}`,
+        number: Number(s.id) || i + 1,
         title: s.section ?? s.filename ?? `Source ${i + 1}`,
         type: (s.filename?.endsWith(".pdf") ? "pdf" : "doc") as Source["type"],
         excerpt: s.content,
         date: new Date().toISOString().slice(0, 10),
-        confidence: Math.round(s.similarity * 100),
+        confidence: Math.round((s.similarity ?? 0) * 100),
         documentId: s.document_id,
         filename: s.filename,
         sensitivity: s.sensitivity,
@@ -5495,6 +5523,14 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
         } else if (ev.type === "done") {
           if (ev.confidence !== undefined) {
             finalConfidence = ev.confidence as number | null;
+          }
+          // The finished answer, with its [N] marks checked against the documents, or a
+          // message that was never streamed (nothing found, no such file).
+          if (typeof ev.answer === "string" && ev.answer) {
+            const checked = ev.answer;
+            updateStreamMsg((prev) => prev.some((m) => m.id === aiId)
+              ? prev.map((m) => m.id === aiId ? { ...m, content: checked } : m)
+              : [...prev, { id: aiId, role: "assistant" as const, content: checked, isStreaming: true }]);
           }
           if (Array.isArray(ev.sources)) {
             finalSources = (ev.sources as Array<{ id: string; content: string; section?: string; similarity: number; filename: string }>).map(mapSrc);
@@ -5566,20 +5602,20 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
       if (err instanceof DOMException && err.name === "AbortError") {
         updateStreamMsg((prev) => {
           const existing = prev.find((m) => m.id === aiId);
-          const stoppedNote = "\n\n_— Generation stopped._";
+          const stoppedNote = "\n\n_Generation stopped._";
+          // The sources of a stopped answer were never checked, so only the cited ones are kept.
+          const cited = finalSources.filter((x) => existing?.content.includes(`[${x.number}]`));
           if (!existing) {
             const stoppedMsg: Message = {
               id: aiId,
               role: "assistant",
               content: "_Generation stopped before any output._",
-              sources: finalSources,
-              confidence: finalConfidence,
             };
             return [...prev, stoppedMsg];
           }
           return prev.map((m) =>
             m.id === aiId
-              ? { ...m, isStreaming: false, sources: finalSources, confidence: finalConfidence, content: (m.content || "") + stoppedNote }
+              ? { ...m, isStreaming: false, sources: cited, content: (m.content || "") + stoppedNote }
               : m
           );
         });
@@ -6027,10 +6063,10 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                             e.currentTarget.style.background = "transparent";
                         }}
                       >
-                        <p className="text-[12px] font-medium truncate flex items-center gap-1.5"
+                        <p className="text-[12px] font-medium flex items-center gap-1.5" title={chat.title}
                           style={{ color: activeChatId === chat.id ? "#93c5fd" : "#d1d1d6" }}>
                           {chat.pinned && <span style={{ color: "#fbbf24", fontSize: 9 }}>★</span>}
-                          {chat.title}
+                          <span className="truncate min-w-0">{chat.title}</span>
                         </p>
                       </button>
                       {!chatSelectMode && (
@@ -6066,7 +6102,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
 
           {/* KB header */}
           <div className="flex items-center justify-between px-3 pt-3 pb-1.5 shrink-0 gap-2">
-            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-widest shrink-0" style={{ color: "rgba(134,134,139,0.5)" }}>
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-widest shrink-0" style={{ color: "rgba(134,134,139,0.9)" }}>
               <Database size={10} />
               {S.knowledgeBase}
               {kbDocs.length > 0 && (
@@ -7111,7 +7147,7 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                     <option value="secret" style={{ background: "#1c1c1e", color: "#c7c7cc" }}>{S.sensitivitySecret}</option>
                                   </select>
                                 )}
-                                <select
+                                {canActOnCollection(d.collection || kbBrowserFolder || "") && <select
                                   value=""
                                   onChange={(e) => { if (e.target.value) { moveDocument(d.document_id, e.target.value); setKbBrowserFolder(e.target.value); } }}
                                   className="text-[10px] rounded px-1 py-0.5 outline-none cursor-pointer"
@@ -7119,11 +7155,11 @@ function AuthedApp({ currentUser, onLogout }: { currentUser: AuthUser | null; on
                                   title="Move to folder"
                                 >
                                   <option value="">Move to…</option>
-                                  {Object.keys(folderMap).filter((f) => f !== kbBrowserFolder).map((f) => (
+                                  {Object.keys(folderMap).filter((f) => f !== kbBrowserFolder && canActOnCollection(f)).map((f) => (
                                     <option key={f} value={f}>{f}</option>
                                   ))}
-                                </select>
-                                {broken ? (
+                                </select>}
+                                {broken ? canActOnCollection(d.collection || kbBrowserFolder || "") && (
                                   <label className="px-2 py-1 rounded text-[10px] cursor-pointer" style={{ background: "rgba(245,158,11,0.18)", color: "#fcd34d" }}>
                                     Re-upload
                                     <input type="file" className="hidden" onChange={async (e) => {

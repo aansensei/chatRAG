@@ -6,16 +6,33 @@ Developed during internship at **SADEC Technology JSC**.
 
 ---
 
+![An answer in chatRAG with the document it came from](docs/images/chat-answer.png)
+
 ## What it does
 
 - Upload PDF, Word, Excel, CSV, images (with OCR) into named folders
 - Ask in Vietnamese, English, or Japanese
 - Get answers cited back to the source document with inline `[N]` clickable citations
+- Every answer is checked line by line against the excerpts: a wrong `[N]` is corrected, unused documents are dropped, and the badge shows how much of the answer is really in the sources
+- Letter case never matters: questions, file names, folders, departments and emails
 - Multi-turn chat with conversation memory and **query rewriting** (follow-up questions resolved against history before embedding)
 - Hybrid mode: blend internal docs with general knowledge when KB is empty
-- Strict context-only answers: will not hallucinate names, figures, or project names outside the uploaded documents
+- Strict context-only answers: told to use only the uploaded documents and to say so when they do not hold the answer
 - Run locally with Ollama or fast via Groq cloud (Llama 3.3 / Gemma 2 / etc.)
 - Model availability detection: UI shows ⚠ "Not installed" badge for Ollama models not yet pulled
+
+---
+
+## Screenshots
+
+The documents and people below are samples of a fictional company.
+
+| | |
+|---|---|
+| ![A budget table read from an Excel file](docs/images/chat-table.png) | ![A Vietnamese question answered from an English document](docs/images/chat-vietnamese.png) |
+| A table read from an Excel file | A Vietnamese question answered from an English document |
+| ![The source panel next to an answer](docs/images/source-panel.png) | ![Managing users, departments and roles](docs/images/users.png) |
+| The excerpt behind a citation | Users, departments and roles |
 
 ---
 
@@ -47,7 +64,8 @@ FastAPI (backend/)
     |
     |-- Normal query:
     |     1. query rewriting        (follow-up resolved via history before embedding)
-    |     2. HyDE + multi-query expansion, embed with multilingual-e5-base (BGE-M3)
+    |     2. HyDE + multi-query expansion, embed with BGE-M3;
+    |                                     non-English questions also search in English
     |     3. filename-aware search        (exact file match via metadata->source)
     |     4. hybrid search                (BM25 + pgvector cosine, RRF fusion)
     |     5. keyword fallback              (ilike for codes, IDs, VI diacritic-stripped)
@@ -56,6 +74,7 @@ FastAPI (backend/)
     |     8. GraphRAG block (supplementary context, not yet fused into ranking)
     |     9. LLM relevance filter          (drops noise)
     |     10. directive or strict-context prompt -> LLM stream, citations track source page
+    |     11. source check                 (marks, sources and match badge worked out from the answer)
     |
     |-- Upload pipeline:
           file -> Redis queue -> OCR worker -> chunker -> embedder -> Supabase
@@ -71,8 +90,8 @@ FastAPI (backend/)
 | API | FastAPI, SSE streaming |
 | Vector DB | Supabase (Postgres + pgvector) |
 | Queue | Redis pub/sub |
-| OCR | PaddleOCR, python-docx, openpyxl, csv (multi-encoding: utf-8-sig → cp1258 → latin-1) |
-| Embedding | `intfloat/multilingual-e5-base` via sentence-transformers |
+| OCR | EasyOCR, python-docx, openpyxl, csv (multi-encoding: utf-8-sig → cp1258 → latin-1) |
+| Embedding | `BAAI/bge-m3` via sentence-transformers (set with `EMBEDDING_MODEL`) |
 | LLM | Ollama (local, default `gemma3:4b`) or cloud: Groq, OpenAI, Gemini, OpenRouter, Cerebras, Anthropic; server-side key or per-request key from the UI |
 | Frontend | React 18, Vite, TypeScript, Tailwind |
 
@@ -142,6 +161,9 @@ pnpm run build:deploy
 | `LOCAL_STORAGE_PATH` | Where uploaded files live | `./storage` |
 | `OLLAMA_BASE_URL` | Ollama host | `http://localhost:11434` |
 | `OLLAMA_MODEL` | Default Ollama model | `gemma3:4b` |
+| `OLLAMA_NUM_CTX` | Context window for local models. `4096` keeps `gemma3:4b` on a 4 GB GPU, raise it with more memory | `4096` |
+| `EMBEDDING_MODEL` | sentence-transformers model, must match the vector size of the database (`.env.example` sets `BAAI/bge-m3`) | `all-MiniLM-L6-v2` |
+| `RESTRICT_BY_DEPARTMENT` | `false` opens the public and internal documents of every department to all users | `true` |
 | `RETRIEVAL_TOP_K` | Chunks per query | `8` |
 | `MAX_CHUNK_CHARS` | Chars per chunk in prompt | `1200` |
 | `JWT_SECRET_KEY` | Signs login tokens | required |
@@ -149,6 +171,20 @@ pnpm run build:deploy
 | `GROQ_API_KEY` | Server-side Groq key (optional; UI can also send a per-request key) | `""` |
 | `EMBEDDING_DEVICE` | Force the main process's embedder onto `cpu`/`cuda` (workers ignore this, always GPU) | unset (auto) |
 | `RATE_LIMIT_PER_MINUTE` | Per-IP request budget on `/chat`, `/ingest`, `/memory`, `/auth` | `30` |
+
+---
+
+## Who can see and do what
+
+| | Public, internal | Confidential | Secret | Add, move, delete |
+|---|---|---|---|---|
+| Admin, Ban Giám đốc | all | all | all | all |
+| Department head | own department + shared folders | own department + shared folders | own department | own department |
+| Member | own department + shared folders | no | no | files a request to the head |
+
+A subfolder belongs to the closest department on its path, so `HR/Contracts` is an HR folder. The rules live in
+`backend/app/shared/security/permissions.py` and apply to answers, the knowledge graph, file viewing, uploads and
+approvals. Changing a password ends the other sessions, and eight wrong passwords within 15 minutes pause the login.
 
 ---
 
@@ -168,6 +204,8 @@ pnpm run build:deploy
 | Tabular-aware retrieval | Chunks with `  \|  ` skip LLM filter and use directive prompt |
 | LLM relevance filter | Groq or Ollama judges chunk relevance before generating |
 | Query rewriting | Follow-up questions rewritten as standalone before embedding |
+| Question translation | Vietnamese and Japanese questions also search in English (not in the fast mode) |
+| Source check | Figures, names and words of each line are compared with the excerpts |
 
 ---
 
@@ -182,7 +220,7 @@ pnpm run build:deploy
 | Query rewriting, HyDE, multi-query expansion | ✅ done |
 | BGE cross-encoder reranking | ✅ done |
 | GraphRAG context block (supplementary, not yet fused into ranking) | partial |
-| Strict context-only answers (no hallucination) | ✅ done |
+| Strict context-only answers | ✅ done |
 | Inline citations `[N]`, click jumps to exact page in source PDF | ✅ done |
 | Ciel persona (VI / EN / JA) | ✅ done |
 | Hybrid mode (KB + general knowledge) | ✅ done |
@@ -192,7 +230,8 @@ pnpm run build:deploy
 | Effort selector (fast / medium / reasoning) | ✅ done |
 | Stale document cleanup on re-upload | ✅ done |
 | Retrieval quality eval wired into CI (nightly + manual) | ✅ done |
-| JWT auth, per-department folder permissions, admin user management | ✅ done |
+| JWT auth, per-department and per-sensitivity permissions, admin user management | ✅ done |
+| Answer checked against its sources, corrected citations | ✅ done |
 | Query-level audit log (admin dashboard) | ✅ done |
 | build:deploy script (vite build → static/) | ✅ done |
 | start.ps1 / stop.ps1 one-command bootstrap | ✅ done |

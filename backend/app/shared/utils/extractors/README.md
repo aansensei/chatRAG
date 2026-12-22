@@ -12,7 +12,7 @@ Text extractors for every supported file type. Workers call these directly
 | `base.py` | `ExtractResult` dataclass | Common output: `text`, `metadata`, `tables`, `images` |
 | `dispatcher.py` | dispatcher (legacy) | Not used by `ocr_worker.py` — it dispatches inline |
 | `pdf_extractor.py` | `.pdf` text layer | Falls back to OCR via `ocr_extractor` if needed |
-| `ocr_extractor.py` | `.png` `.jpg` `.jpeg` `.tiff` `.bmp`, and image-only PDFs | PaddleOCR. Supports per-page progress callback. |
+| `ocr_extractor.py` | `.png` `.jpg` `.jpeg` `.tiff` `.bmp`, and image-only PDFs | EasyOCR. Supports per-page progress callback. |
 | `docx_extractor.py` | `.docx` | python-docx — paragraphs + tables joined with `  \|  ` |
 | `office_extractor.py` | `.docx` `.xlsx` `.csv` | Newer entry. `extract_docx`, `extract_xlsx`, `extract_csv` |
 | `xlsx_extractor.py` | `.xlsx` (legacy) | Now lives in `office_extractor.py` |

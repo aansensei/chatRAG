@@ -13,11 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.application.retrieval.ask_question import stream_ask, _call_llm_once, _stream_llm
+from app.application.retrieval.ask_question import stream_ask, _call_llm_once, _stream_llm, _OLLAMA_NUM_CTX
 from app.infrastructure.storage.local.local_storage import load_chat_sessions, save_chat_sessions
 from app.infrastructure.vector.supabase.repository import list_documents, get_document_content
 from app.presentation.api.auth import get_collections, get_current_user, require_admin
-from app.shared.security.permissions import can_read_collection, can_see_confidential
+from app.shared.security.permissions import can_read_document, match_collection
 from app.shared.utils.feedback import log_feedback, read_feedback
 from app.shared.utils.metrics import log_query_metric
 
@@ -53,13 +53,13 @@ class QuestionRequest(BaseModel):
     effort: str = "balanced"  # "fast" | "balanced" | "reasoning"
 
 
-def _instrumented_stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, exclude_confidential, effort):
+def _instrumented_stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, can_see, effort):
     t0 = time.time()
     success = True
     error: str | None = None
     seen_doc_ids: set[str] = set()
     try:
-        for chunk in stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, exclude_confidential, effort):
+        for chunk in stream_ask(question, active, hybrid, model, api_key, history, chat_notes, user_id, can_see, effort):
             # Best-effort: pull document_ids out of "sources"/"done" SSE events as
             # they stream past, purely for the audit log below — never let a
             # malformed chunk break the actual response to the user.
@@ -95,7 +95,8 @@ def chat(body: QuestionRequest, dep_collections: list[str] | None = Depends(get_
     # which would silently search the entire KB instead of returning nothing.
     if dep_collections is not None:
         if body.collections:
-            active = [c for c in body.collections if c in dep_collections] or ["__no_access__"]
+            wanted = [match_collection(c, dep_collections) for c in body.collections]
+            active = [c for c in wanted if c in dep_collections] or ["__no_access__"]
         else:
             active = dep_collections
     elif body.collections is not None:
@@ -104,12 +105,15 @@ def chat(body: QuestionRequest, dep_collections: list[str] | None = Depends(get_
         active = [body.collection]
     else:
         active = None
-    exclude_confidential = not can_see_confidential(user)
+
+    def can_see(chunk: dict) -> bool:
+        return can_read_document(user, chunk.get("collection"), (chunk.get("metadata") or {}).get("sensitivity"))
+
     history = [h.model_dump() for h in body.history] if body.history else None
     return StreamingResponse(
         _instrumented_stream_ask(
             body.question, active, body.hybrid, body.model, body.api_key, history,
-            body.chat_notes or "", user["id"], exclude_confidential, body.effort,
+            body.chat_notes or "", user["id"], None if dep_collections is None else can_see, body.effort,
         ),
         media_type="text/event-stream",
     )
@@ -274,7 +278,7 @@ def _llm_generate_suggestions(names: list[str], lang: str) -> list[dict]:
                 "format": _SUGGESTIONS_SCHEMA,
                 # 4 Vietnamese/Japanese objects can run past 350 tokens (diacritics
                 # cost more tokens per word than English) and get cut off mid-JSON.
-                "options": {"num_predict": 500, "temperature": 0.8},
+                "options": {"num_predict": 500, "temperature": 0.8, "num_ctx": _OLLAMA_NUM_CTX},
             },
             # gemma3 cold-start (model not yet loaded into memory) can take 15s+
             # on this hardware; a too-tight timeout was silently falling back to
@@ -322,7 +326,7 @@ def generate_chat_title(body: TitleRequest):
                 "stream": False,
                 "keep_alive": "30m",
                 "format": _TITLE_SCHEMA,
-                "options": {"num_predict": 60, "temperature": 0.5},
+                "options": {"num_predict": 60, "temperature": 0.5, "num_ctx": _OLLAMA_NUM_CTX},
             },
             timeout=httpx.Timeout(connect=3.0, read=15.0, write=2.0, pool=2.0),
         )
@@ -343,7 +347,9 @@ class SourceSummaryRequest(BaseModel):
     lang: str = "vi"
 
 
-_MAX_SUMMARY_INPUT_CHARS = 12000
+# What fits in the model's window next to the instructions and a 500 token answer. Text beyond
+# the window would push the instructions out.
+_MAX_SUMMARY_INPUT_CHARS = int((_OLLAMA_NUM_CTX - 700) * 2.6)
 
 
 @router.post("/source-summary")
@@ -354,16 +360,15 @@ def summarize_source(body: SourceSummaryRequest, user: dict = Depends(get_curren
     if not result:
         raise HTTPException(status_code=404, detail="Document not found")
     text, collection, sensitivity = result
-    if collection and not can_read_collection(user, collection):
-        raise HTTPException(status_code=403, detail="Không có quyền xem tài liệu này")
-    if sensitivity in ("confidential", "secret") and not can_see_confidential(user):
-        raise HTTPException(status_code=403, detail="Không có quyền xem tài liệu này")
+    if not can_read_document(user, collection, sensitivity):
+        raise HTTPException(status_code=404, detail="Document not found")
 
     lang_name = {"vi": "Vietnamese", "en": "English", "zh": "Chinese", "ja": "Japanese"}.get(body.lang, "Vietnamese")
     prompt = (
         f"Document content:\n{text[:_MAX_SUMMARY_INPUT_CHARS]}\n\n"
-        f"Write a detailed note summarizing this document — key points, structure, "
-        f"and any figures/decisions worth remembering. Use short paragraphs or bullet points.\n"
+        f"Write a note that summarizes this document: key points, figures and decisions worth remembering. "
+        f"Use only what the document says. Use '- ' bullet points and **bold** for the few most important terms. "
+        f"Start with the first point, without a title or an introduction such as 'Here is a summary'.\n"
         f"Language: {lang_name}."
     )
     try:
@@ -374,7 +379,7 @@ def summarize_source(body: SourceSummaryRequest, user: dict = Depends(get_curren
                 "prompt": prompt,
                 "stream": False,
                 "keep_alive": "30m",
-                "options": {"num_predict": 500, "temperature": 0.4},
+                "options": {"num_predict": 500, "temperature": 0.0, "num_ctx": _OLLAMA_NUM_CTX},
             },
             # gemma3:4b on this hardware takes ~1s/12 tokens for a full-document
             # summary — measured ~70s for an 800-token response, so a full note
@@ -492,10 +497,10 @@ def get_suggestions(
     import random
     col_list = [c.strip() for c in collections.split(",")] if collections else None
     if dep_collections is not None:
-        col_list = [c for c in col_list if c in dep_collections] if col_list else dep_collections
-    docs = list_documents(col_list)
-    if not can_see_confidential(user):
-        docs = [d for d in docs if d.get("sensitivity") not in ("confidential", "secret")]
+        wanted = [match_collection(c, dep_collections) for c in col_list or []]
+        col_list = [c for c in wanted if c in dep_collections] if wanted else dep_collections
+        col_list = col_list or ["__no_access__"]
+    docs = [d for d in list_documents(col_list) if can_read_document(user, d.get("collection"), d.get("sensitivity"))]
     lang = lang if lang in _SUGG_TEMPLATES else "vi"
 
     names = list(dict.fromkeys(_doc_name(d["source"]) for d in docs if d.get("source")))
@@ -791,7 +796,7 @@ def follow_ups(body: FollowUpsBody):
                     "model": body.model or _OLLAMA_MODEL,
                     "prompt": prompt,
                     "stream": False,
-                    "options": {"num_predict": 200, "temperature": 0.5},
+                    "options": {"num_predict": 200, "temperature": 0.5, "num_ctx": _OLLAMA_NUM_CTX},
                 },
                 timeout=httpx.Timeout(connect=8.0, read=20.0, write=4.0, pool=4.0),
             )

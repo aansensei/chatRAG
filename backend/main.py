@@ -29,7 +29,7 @@ from app.presentation.api.chat import router as chat_router
 from app.presentation.api.ingest import router as ingest_router
 from app.presentation.api.memory import router as memory_router, migrate_legacy_memories
 from app.presentation.api.metrics import router as metrics_router
-from app.presentation.api.chat import _OLLAMA_URL, _OLLAMA_MODEL
+from app.presentation.api.chat import _OLLAMA_URL, _OLLAMA_MODEL, _OLLAMA_NUM_CTX
 from app.presentation.middleware.rate_limit import RateLimitMiddleware
 from app.presentation.middleware.upload_limit import MaxUploadSizeMiddleware
 from app.presentation.middleware.security_headers import SecurityHeadersMiddleware
@@ -86,7 +86,7 @@ def _warm_ollama():
     try:
         httpx.post(
             f"{_OLLAMA_URL}/api/generate",
-            json={"model": _OLLAMA_MODEL, "prompt": "hi", "stream": False, "keep_alive": "30m"},
+            json={"model": _OLLAMA_MODEL, "prompt": "hi", "stream": False, "keep_alive": "30m", "options": {"num_ctx": _OLLAMA_NUM_CTX}},
             timeout=httpx.Timeout(connect=3.0, read=30.0, write=2.0, pool=2.0),
         )
         logger.info(f"[lifespan] Ollama model {_OLLAMA_MODEL} warmed up")

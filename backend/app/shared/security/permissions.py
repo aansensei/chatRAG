@@ -1,61 +1,109 @@
-"""Single source of truth for department/role-based access control.
+"""Single source of truth for who may read and manage which documents.
 
-Both write authority (ingest: upload/rename/delete) and read authority (chat:
-query/list) must agree on who counts as "in" a department or "privileged" —
-importing from here instead of duplicating the checks is what keeps them from
-drifting apart.
+Every endpoint asks the functions below instead of comparing roles, departments or
+sensitivity levels itself.
+
+Reading a document needs both:
+  1. its folder: shared folders are open to every signed-in user, a department folder
+     (and everything under it) only to that department, admins and Ban Giám đốc;
+  2. its sensitivity: public and internal follow the folder rule, confidential needs a
+     department head, secret needs the head of the owning department. Admins and
+     Ban Giám đốc read everything.
+
+Managing a document (delete, move, relabel, replace the file) needs write authority over
+its folder: admins and Ban Giám đốc anywhere, a department head in their own department.
+
+Names are compared without regard to letter case, accents encoding or stray spaces, so
+"hr", "HR" and " Hr " are the same department.
 """
 import os
+import unicodedata
 
-# Real department folders under AanJSC_Documents/ — anything else (default,
-# ad-hoc project folders, misc shared resources) is not department-owned and
-# stays open to every authenticated user. Keep in sync with the frontend's
-# DEPARTMENT_OPTIONS values.
+# Department folders. Any other folder (default, project folders, shared resources) is
+# not owned by a department. Keep in sync with DEPARTMENT_OPTIONS in the frontend.
 RESTRICTED_DEPARTMENTS = {"Engineering", "Executive", "Finance", "HR", "IT", "Marketing", "Sales"}
+LEADERSHIP_DEPARTMENT = "Ban Giám đốc"
 
-# Temporary testing toggle (AanSensei, 2026-07-07): set RESTRICT_BY_DEPARTMENT=false
-# in .env to let any logged-in user read across all departments while testing —
-# CONFIDENTIAL/SECRET documents stay blocked regardless (see can_see_confidential).
-# Remove this flag (or set back to "true") once department-scoped testing resumes.
+# RESTRICT_BY_DEPARTMENT=false opens the internal documents of every department to all
+# signed-in users, for testing. Confidential and secret documents stay restricted.
 _RESTRICT_BY_DEPARTMENT = os.environ.get("RESTRICT_BY_DEPARTMENT", "true").lower() != "false"
 
-CONFIDENTIAL_LEVELS = {"confidential", "secret"}
+OPEN_LEVELS = {"public", "internal"}
+SENSITIVITY_LEVELS = OPEN_LEVELS | {"confidential", "secret"}
 
 
-def department_of(collection: str) -> str:
-    return collection.rsplit("/", 1)[-1]
+def name_key(name: str | None) -> str:
+    """The form in which folder and department names are compared."""
+    return " ".join(unicodedata.normalize("NFC", name or "").split()).casefold()
+
+
+_DEPARTMENT_BY_KEY = {name_key(d): d for d in RESTRICTED_DEPARTMENTS | {LEADERSHIP_DEPARTMENT}}
+
+
+def canonical_department(name: str | None) -> str | None:
+    """The official spelling of a department, or None if there is no such department."""
+    return _DEPARTMENT_BY_KEY.get(name_key(name))
+
+
+def clean_collection(name: str) -> str:
+    """A folder path without empty segments or stray spaces."""
+    parts = (" ".join(unicodedata.normalize("NFC", p).split()) for p in (name or "").replace("\\", "/").split("/"))
+    return "/".join(p for p in parts if p)
+
+
+def match_collection(name: str, existing: list[str]) -> str:
+    """The existing folder with this name in any letter case, or the cleaned name if it is new."""
+    cleaned = clean_collection(name)
+    if cleaned in existing:
+        return cleaned
+    return next((c for c in existing if name_key(c) == name_key(cleaned)), cleaned)
+
+
+def owning_department(collection: str | None) -> str | None:
+    """The department that owns a folder: the closest department name on its path. A
+    subfolder such as AanJSC_Documents/HR/Contracts belongs to HR. None means shared."""
+    for part in reversed((collection or "").split("/")):
+        department = canonical_department(part)
+        if department in RESTRICTED_DEPARTMENTS:
+            return department
+    return None
 
 
 def is_admin_or_leadership(user: dict) -> bool:
-    return user["role"] == "admin" or user.get("department") == "Ban Giám đốc"
+    return user.get("role") == "admin" or canonical_department(user.get("department")) == LEADERSHIP_DEPARTMENT
 
 
-def has_write_authority(user: dict, collection: str) -> bool:
-    """Admins and Ban Giám đốc can add/delete anywhere. A department head can do
-    the same, but only within their own department's folder — everyone else has
-    to go through the request/approval flow instead."""
+def is_department_head(user: dict) -> bool:
+    """Being a head only counts together with a real department."""
+    return bool(user.get("is_department_head")) and canonical_department(user.get("department")) is not None
+
+
+def has_write_authority(user: dict, collection: str | None) -> bool:
     if is_admin_or_leadership(user):
         return True
-    return bool(user.get("is_department_head")) and user.get("department") == department_of(collection)
+    owner = owning_department(collection)
+    return owner is not None and is_department_head(user) and canonical_department(user.get("department")) == owner
 
 
-def can_read_collection(user: dict, collection: str) -> bool:
-    """Shared/general folders (not named after a real department) stay open to
-    every authenticated user. A real department's folder is only readable by
-    members of that department (or admin/Ban Giám đốc) — unless department
-    restriction is temporarily disabled for testing (see _RESTRICT_BY_DEPARTMENT
-    above); confidentiality (can_see_confidential) is never affected by this."""
-    if not _RESTRICT_BY_DEPARTMENT:
+def can_read_collection(user: dict, collection: str | None) -> bool:
+    if not _RESTRICT_BY_DEPARTMENT or is_admin_or_leadership(user):
         return True
-    dept = department_of(collection)
-    if dept not in RESTRICTED_DEPARTMENTS:
-        return True
+    owner = owning_department(collection)
+    return owner is None or canonical_department(user.get("department")) == owner
+
+
+def can_read_document(user: dict, collection: str | None, sensitivity: str | None) -> bool:
     if is_admin_or_leadership(user):
         return True
-    return user.get("department") == dept
-
-
-def can_see_confidential(user: dict) -> bool:
-    """CONFIDENTIAL/SECRET documents are visible to admin, Ban Giám đốc, and
-    department heads only — regardless of which folder they're filed under."""
-    return is_admin_or_leadership(user) or bool(user.get("is_department_head"))
+    if not can_read_collection(user, collection):
+        return False
+    level = name_key(sensitivity) or "internal"
+    if level in OPEN_LEVELS:
+        return True
+    if not is_department_head(user):
+        return False
+    owner = owning_department(collection)
+    if owner is None:
+        return level == "confidential"
+    # An unknown level is treated like secret.
+    return canonical_department(user.get("department")) == owner

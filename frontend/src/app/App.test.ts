@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CEREBRAS_MODELS,
   GROQ_MODELS,
+  INLINE_SPLIT_RE,
   countResidualCJK,
   groupFilesByFolderPath,
   isAnthropicModel,
@@ -121,5 +122,19 @@ describe("groupFilesByFolderPath", () => {
     expect(groups.length).toBe(2);
     expect(byCollection["Root"]).toBe(1);
     expect(byCollection["Root/Engineering"]).toBe(1);
+  });
+});
+
+describe("INLINE_SPLIT_RE", () => {
+  const math = (text: string) => text.split(INLINE_SPLIT_RE).filter((part) => part && /^\$.+\$$/.test(part));
+
+  it("reads amounts of money as text", () => {
+    expect(math("Meals are $45 USD for domestic trips and $70 USD abroad.")).toEqual([]);
+    expect(math("Between $45-$70, or $45/$70 ($10 more).")).toEqual([]);
+  });
+
+  it("still finds math", () => {
+    expect(math("The mean is $\\bar{x}$ and $n$ is the size.")).toEqual(["$\\bar{x}$", "$n$"]);
+    expect(math("$$a + b$$")).toEqual(["$$a + b$$"]);
   });
 });

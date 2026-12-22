@@ -1,8 +1,9 @@
 import logging
 import os
 import time
+from collections import defaultdict
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from jose import JWTError, jwt
 from pydantic import BaseModel
 
@@ -11,8 +12,10 @@ from app.infrastructure.storage.local.auth_store import (
     count_users,
     create_user,
     delete_user,
+    get_token_version,
     get_user_by_email,
     get_user_by_id,
+    hash_password,
     list_users,
     set_department_head,
     set_user_department,
@@ -21,7 +24,7 @@ from app.infrastructure.storage.local.auth_store import (
     verify_password,
 )
 from app.infrastructure.vector.supabase.repository import list_collections
-from app.shared.security.permissions import is_admin_or_leadership, can_read_collection
+from app.shared.security.permissions import canonical_department, can_read_collection, is_admin_or_leadership
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ def _create_access_token(user: dict) -> str:
         "sub": user["id"],
         "email": user["email"],
         "role": user["role"],
+        "ver": get_token_version(user["id"]),
         "exp": int(time.time()) + _JWT_EXPIRE_MINUTES * 60,
     }
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
@@ -72,6 +76,8 @@ async def get_current_user(authorization: str = Header(default="")) -> dict:
     user = get_user_by_id(payload.get("sub", ""))
     if not user:
         raise HTTPException(status_code=401, detail="User no longer exists")
+    if payload.get("ver", 0) != get_token_version(user["id"]):
+        raise HTTPException(status_code=401, detail="Session ended, please log in again")
     if _is_expired(user):
         raise HTTPException(status_code=401, detail="Tài khoản đã hết hạn — liên hệ admin để gia hạn")
     return user
@@ -86,7 +92,7 @@ async def require_admin(user: dict = Depends(get_current_user)) -> dict:
 async def require_admin_or_executive(user: dict = Depends(get_current_user)) -> dict:
     """Renaming a shared KB folder is restricted to admins and Ban Giám đốc —
     everyone else should go through the approval workflow instead."""
-    if user["role"] != "admin" and user.get("department") != "Ban Giám đốc":
+    if not is_admin_or_leadership(user):
         raise HTTPException(status_code=403, detail="Admin or Ban Giám đốc access required")
     return user
 
@@ -135,10 +141,29 @@ class UpdateExpiryBody(BaseModel):
     expires_at: int | None = None
 
 
+# Wrong passwords per address and account. Kept in memory, like the request limiter.
+_MAX_FAILED_LOGINS = 8
+_FAILED_LOGIN_WINDOW = 15 * 60
+_failed_logins: dict[tuple[str, str], list[float]] = defaultdict(list)
+# Checked when the email is unknown, so both cases take the same time to answer.
+_UNKNOWN_USER_HASH = hash_password(os.urandom(16).hex())
+
+
 @router.post("/login")
-def login(body: LoginBody):
+def login(body: LoginBody, request: Request):
+    now = time.time()
+    key = (request.client.host if request.client else "unknown", body.email.lower().strip())
+    recent = [t for t in _failed_logins.pop(key, []) if now - t < _FAILED_LOGIN_WINDOW]
+    if recent:
+        _failed_logins[key] = recent
+    if len(recent) >= _MAX_FAILED_LOGINS:
+        raise HTTPException(status_code=429, detail="Sai mật khẩu quá nhiều lần, thử lại sau 15 phút")
     user = get_user_by_email(body.email)
-    if not user or not verify_password(body.password, user["password_hash"]):
+    password_ok = verify_password(body.password, user["password_hash"] if user else _UNKNOWN_USER_HASH)
+    if user and password_ok:
+        _failed_logins.pop(key, None)
+    else:
+        _failed_logins[key].append(now)
         raise HTTPException(status_code=401, detail="Sai email hoặc mật khẩu")
     if _is_expired(user):
         raise HTTPException(status_code=403, detail="Tài khoản đã hết hạn — liên hệ admin để gia hạn")
@@ -160,7 +185,19 @@ def update_me(body: UpdateMeBody, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=409, detail="Email đã tồn tại")
     if body.new_password and len(body.new_password) < 8:
         raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 8 ký tự")
-    return update_user(user["id"], email=body.new_email, password=body.new_password)
+    updated = update_user(user["id"], email=body.new_email, password=body.new_password)
+    # A new password ends every other session. This one continues with a fresh token.
+    return {**updated, "access_token": _create_access_token(updated)} if body.new_password else updated
+
+
+def _valid_department(name: str | None) -> str | None:
+    """The official spelling, so that a typo never creates a department nobody checks for."""
+    if not name or not name.strip():
+        return None
+    department = canonical_department(name)
+    if department is None:
+        raise HTTPException(status_code=400, detail="Phòng ban không tồn tại")
+    return department
 
 
 @router.get("/users")
@@ -176,8 +213,9 @@ def add_user(body: CreateUserBody, admin: dict = Depends(require_admin)):
         raise HTTPException(status_code=400, detail="role phải là 'admin' hoặc 'user'")
     if len(body.password) < 8:
         raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 8 ký tự")
-    created = create_user(body.email, body.password, body.role, body.department, body.is_department_head, body.expires_at)
-    log_admin_action(admin, "create_user", created["id"], created["email"], {"role": body.role, "department": body.department})
+    department = _valid_department(body.department)
+    created = create_user(body.email, body.password, body.role, department, body.is_department_head and department is not None, body.expires_at)
+    log_admin_action(admin, "create_user", created["id"], created["email"], {"role": body.role, "department": department})
     return created
 
 
@@ -192,15 +230,19 @@ def update_user_expiry(user_id: str, body: UpdateExpiryBody, admin: dict = Depen
 
 @router.patch("/users/{user_id}/department")
 def update_user_department(user_id: str, body: UpdateDepartmentBody, admin: dict = Depends(require_admin)):
-    updated = set_user_department(user_id, body.department)
+    department = _valid_department(body.department)
+    updated = set_user_department(user_id, department)
     if not updated:
         raise HTTPException(status_code=404, detail="User not found")
-    log_admin_action(admin, "update_department", user_id, updated["email"], {"department": body.department})
+    log_admin_action(admin, "update_department", user_id, updated["email"], {"department": department})
     return updated
 
 
 @router.patch("/users/{user_id}/department-head")
 def update_user_department_head(user_id: str, body: UpdateDepartmentHeadBody, admin: dict = Depends(require_admin)):
+    target = get_user_by_id(user_id)
+    if body.is_department_head and target and not target.get("department"):
+        raise HTTPException(status_code=400, detail="Chọn phòng ban trước khi đặt làm trưởng phòng")
     updated = set_department_head(user_id, body.is_department_head)
     if not updated:
         raise HTTPException(status_code=404, detail="User not found")
