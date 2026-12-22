@@ -19,6 +19,7 @@ email-validator>=2.0
 # API
 fastapi>=0.111
 uvicorn[standard]>=0.30
+python-multipart>=0.0.9
 
 # Auth
 python-jose[cryptography]>=3.3
