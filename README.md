@@ -77,7 +77,7 @@ FastAPI (backend/)
     |     4. hybrid search                (BM25 + pgvector cosine, RRF fusion)
     |     5. keyword fallback              (ilike for codes, IDs, VI diacritic-stripped)
     |     6. table-aware bypass            (skip reranker/LLM filter for tabular chunks)
-    |     7. BGE cross-encoder reranking + parent-child context window expansion
+    |     7. FlashRank cross-encoder reranking + parent-child context window expansion
     |     8. GraphRAG block (supplementary context, not yet fused into ranking)
     |     9. LLM relevance filter          (drops noise)
     |     10. directive or strict-context prompt -> LLM stream, citations track source page
@@ -228,7 +228,7 @@ Chat can also take a PNG, JPEG or WebP attached in the composer. That image is f
 | Table / CSV / XLSX-aware retrieval | ✅ done |
 | Multi-turn chat memory (history inject + persisted across reloads) | ✅ done |
 | Query rewriting, HyDE, multi-query expansion | ✅ done |
-| BGE cross-encoder reranking | ✅ done |
+| FlashRank cross-encoder reranking | ✅ done |
 | GraphRAG context block (supplementary, not yet fused into ranking) | partial |
 | Strict context-only answers | ✅ done |
 | Inline citations `[N]`, click jumps to exact page in source PDF | ✅ done |
