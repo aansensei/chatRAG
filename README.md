@@ -4,6 +4,16 @@ Retrieval-Augmented Generation chatbot named **Ciel**, built as an internal AI a
 
 Developed during internship at **SADEC Technology JSC**.
 
+https://github.com/user-attachments/assets/3956bfc7-cbd7-464e-9160-91d544955d0c
+
+> **Disclaimer**
+>
+> - Everything shown in the video and screenshots is fictional sample data. No real company documents, people or accounts appear.
+> - The video is edited: recorded answers from a local model (Gemma 3 4B) are replayed, zoomed, captioned and timed. For the recording, search was limited to one demo document, and the document list and suggestion cards were staged.
+> - Image questions, the account tools and the phone layout were added after the internship.
+> - AI answers can be wrong. Check the cited source before relying on one.
+> - Music made with Suno.
+
 ---
 
 ![An answer in chatRAG with the document it came from](docs/images/chat-answer.png)
