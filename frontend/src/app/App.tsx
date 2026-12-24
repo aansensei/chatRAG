@@ -7300,7 +7300,7 @@ function AuthedApp({ currentUser, onLogout, onPasswordChanged }: { currentUser: 
                 }}
               >
                 <Cpu size={11} className="shrink-0" />
-                <span className="truncate max-w-[76px] md:max-w-none">
+                <span className={`truncate max-w-[76px] md:max-w-none ${activeChatId && messages.length > 0 ? "max-md:hidden" : ""}`}>
                   {MODELS.find((m) => m.id === activeModel)?.label
                     ?? orModels.find((m) => m.id === activeModel)?.label
                     ?? (activeModel.includes("/") ? activeModel.split("/")[1].replace(/:free$/, "").split("-").slice(0,3).join(" ") : activeModel)}
