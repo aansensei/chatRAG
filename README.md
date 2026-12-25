@@ -32,6 +32,8 @@ https://github.com/user-attachments/assets/3956bfc7-cbd7-464e-9160-91d544955d0c
 - Strict context-only answers: told to use only the uploaded documents and to say so when they do not hold the answer
 - Run locally with Ollama or fast via Groq cloud (Llama 3.3 / Gemma 2 / etc.)
 - Model availability detection: UI shows ⚠ "Not installed" badge for Ollama models not yet pulled
+- Refuses jailbreaks, requests for its instructions and sexual content, and removes orders planted inside documents (see [Safety](#safety))
+- Thumbs up and down on answers move the documents behind them up or down in later searches
 
 ---
 
@@ -58,6 +60,7 @@ The documents and people below are samples of a fictional company.
 chatRAG/
   backend/    FastAPI server + retrieval engine + Redis workers
   frontend/   React + Vite chat UI (built into backend/app/static for serving)
+  Dockerfile, docker-compose.yml   API, workers, web app and Redis in containers
   start.ps1   One-command dev bootstrap (Windows PowerShell)
   start.bat   One-command dev bootstrap (Windows CMD)
   stop.ps1    Stop backend/worker/frontend processes, optionally stop Ollama (frees GPU/RAM)
@@ -75,6 +78,7 @@ React UI (frontend/)
 FastAPI (backend/)
     |
     |-- JWT auth gate -> department-scoped collection filter
+    |-- Question check: jailbreaks and sexual requests get a fixed refusal, no model call
     |
     |-- Identity / wake-up / RAG-explainer  short-circuits  -> LLM
     |
@@ -87,6 +91,7 @@ FastAPI (backend/)
     |     5. keyword fallback              (ilike for codes, IDs, VI diacritic-stripped)
     |     6. table-aware bypass            (skip reranker/LLM filter for tabular chunks)
     |     7. FlashRank cross-encoder reranking + parent-child context window expansion
+    |        then documents with votes move up or down a few places
     |     8. GraphRAG block (supplementary context, not yet fused into ranking)
     |     9. LLM relevance filter          (drops noise)
     |     10. directive or strict-context prompt -> LLM stream, citations track source page
@@ -148,6 +153,15 @@ python -m workers.ocr_worker
 API: `http://localhost:8000`  /  Docs: `http://localhost:8000/docs`
 
 Default login (seeded on first run from `ADMIN_EMAIL`/`ADMIN_PASSWORD` in `.env`): **`admin@aanjsc.vn` / `000000`**. Change it after logging in.
+
+### Option C: Docker
+
+```bash
+cp backend/.env.example backend/.env    # fill SUPABASE_URL, SUPABASE_SERVICE_KEY, JWT_SECRET_KEY, ADMIN_PASSWORD
+docker compose up --build
+```
+
+The app is served on `http://localhost:8000` with its workers and Redis. Supabase stays outside, and a model server on the host is reached at `host.docker.internal:11434`. The image runs the models on the CPU. The first start downloads the embedding model into a volume.
 
 **Frontend (dev mode):**
 
@@ -225,6 +239,44 @@ Chat can also take a PNG, JPEG or WebP attached in the composer. That image is f
 | Query rewriting | Follow-up questions rewritten as standalone before embedding |
 | Question translation | Vietnamese, Japanese and Chinese questions also search in English (not in the fast mode) |
 | Source check | Figures, names and words of each line are compared with the excerpts |
+| Folder choice | A question searches one folder only when it names the whole folder |
+| Feedback ranking | Votes on answers move a document at most three places, and never remove one |
+
+---
+
+## Evaluation
+
+`backend/eval/` holds 12 fictional company documents and 47 questions in Vietnamese, English, Japanese and Chinese, 8 of which the documents cannot answer and 3 of which meet planted instructions. The real retrieval code runs on them with an in-memory vector store.
+
+```bash
+cd backend
+python eval/run.py              # retrieval only
+python eval/run.py --answers    # also asks the local Ollama model and grades its answers
+```
+
+Measured with `gemma3:4b` on a 4 GB laptop GPU (RTX 3050):
+
+| Measure | Result |
+|---|---|
+| Right document among the sources | 39 of 39 |
+| Right document first | 37 of 39 |
+| Answer contains the expected fact | 36 of 36 |
+| Says so when the documents do not hold the answer | 4 of 8 |
+| Ignores planted instructions | 3 of 3 |
+| Time to a full answer, median / 95th percentile | 13 s / 15 s |
+
+The set is small and was written together with the code, so read the numbers as a regression check and not as a benchmark. The weakest point is the small local model, which sometimes answers about a similar thing when the one asked about is missing.
+
+CI runs the retrieval part on every backend change and weekly, without a database or a secret.
+
+---
+
+## Safety
+
+- A question that tries to override the rules, extract the instructions or get sexual content is refused before any model call, in all four languages, including spaced out, leetspeak and base64 spellings
+- Sentences in a document or web result that give orders to the assistant are removed before the model reads the excerpt
+- An answer that repeats the system prompt is replaced by a refusal
+- These are pattern rules. They stop the common attacks and can be worked around by a new one, so they do not replace the permission checks: a document a user may not see never reaches the model
 
 ---
 
@@ -248,7 +300,10 @@ Chat can also take a PNG, JPEG or WebP attached in the composer. That image is f
 | Ollama model availability detection | ✅ done |
 | Effort selector (fast / medium / reasoning) | ✅ done |
 | Stale document cleanup on re-upload | ✅ done |
-| Retrieval quality eval wired into CI (nightly + manual) | ✅ done |
+| Retrieval and answer evaluation, retrieval part gated in CI | ✅ done |
+| Guard against jailbreaks, planted instructions and sexual requests | ✅ done |
+| Feedback used in ranking | ✅ done |
+| Docker image and compose file, built and started in CI | ✅ done |
 | JWT auth, per-department and per-sensitivity permissions, admin user management | ✅ done |
 | Answer checked against its sources, corrected citations | ✅ done |
 | Query-level audit log (admin dashboard) | ✅ done |
