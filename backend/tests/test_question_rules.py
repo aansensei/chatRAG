@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from app.application.retrieval.ask_question import _REMINDER, _absent_names, _detect_lang, _extract_filename_tokens
+from app.application.retrieval.ask_question import _REMINDER, _absent_names, _detect_lang, _extract_filename_tokens, _question_names_folder, _strip_accents
 
 CASES = [
     ("Who is the CEO of the company?", False),
@@ -51,6 +51,21 @@ for question, translated, expected in (
     ok = found == expected
     failures += not ok
     print(f"  [{'PASS' if ok else 'FAIL'}] names missing from the documents {found}: {question.encode('ascii', 'replace').decode()}")
+
+for question, folder, expected in (
+    ("Phát hiện sự cố bảo mật thì báo ai?", "nhan_su", False),
+    ("Chính sách của công ty là gì?", "cong_nghe", False),
+    ("Doanh thu quý 4 là bao nhiêu?", "kinh_doanh", False),
+    ("Giới thiệu ứng viên thành công được gì?", "cong_nghe", False),
+    ("Quy định nhân sự về nghỉ phép?", "nhan_su", True),
+    ("Trong thư mục tài chính có gì?", "tai_chinh", True),
+    ("Tài liệu AAN JSC nói gì?", "AanJSC_Documents", True),
+    ("what is in aanjsc?", "AanJSC_Documents", True),
+):
+    words = _strip_accents(question.lower()).replace("?", "").split()
+    ok = _question_names_folder(words, folder) == expected
+    failures += not ok
+    print(f"  [{'PASS' if ok else 'FAIL'}] folder {folder} named = {expected}")
 
 print(f"\n{failures} failed")
 sys.exit(1 if failures else 0)

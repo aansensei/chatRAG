@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.application.retrieval import ask_question, chat_images
+from app.application.retrieval import ask_question, chat_images, llm
 from app.application.retrieval.chat_images import (
     ChatImageError,
     MAX_CHAT_IMAGE_BYTES,
@@ -159,7 +159,7 @@ check("session thumbnail blob is dropped", stripped[0]["messages"][0]["thumbnail
 check("session data uri in text is dropped", "[image]" in stripped[0]["messages"][0]["content"], True)
 
 # Helper calls stay text only.
-check("call_llm_once has no images argument", "images" in ask_question._call_llm_once.__code__.co_varnames, False)
+check("call_llm_once has no images argument", "images" in llm._call_llm_once.__code__.co_varnames, False)
 
 
 class FakeStream:
@@ -201,21 +201,21 @@ def fake_stream(method, url, json=None, headers=None, timeout=None):
 
 ask_question.httpx.stream = fake_stream
 
-list(ask_question._stream_llm("prompt", "gemma3:4b", None, "gemma3:4b", images=[prepared_png]))
+list(llm._stream_llm("prompt", "gemma3:4b", None, "gemma3:4b", images=[prepared_png]))
 check("ollama payload includes images", captured["json"].get("images"), [prepared_png.data_b64])
 check("ollama still uses generate", captured["url"].endswith("/api/generate"), True)
 
-list(ask_question._stream_llm("prompt", "gemma3:4b", "sk-test", "gpt-4o", images=[prepared_png]))
+list(llm._stream_llm("prompt", "gemma3:4b", "sk-test", "gpt-4o", images=[prepared_png]))
 check("openai payload uses content parts", isinstance(captured["json"]["messages"][0]["content"], list), True)
 check("openai payload has image_url", captured["json"]["messages"][0]["content"][1]["type"], "image_url")
 
-list(ask_question._stream_llm("prompt", "gemma3:4b", "AIzaSy-test", "gemini-2.5-flash", images=[prepared_png]))
+list(llm._stream_llm("prompt", "gemma3:4b", "AIzaSy-test", "gemini-2.5-flash", images=[prepared_png]))
 check("gemini payload uses inlineData", "inlineData" in captured["json"]["contents"][0]["parts"][1], True)
 
-list(ask_question._stream_llm("prompt", "gemma3:4b", "sk-ant-test", "claude-sonnet-5", images=[prepared_png]))
+list(llm._stream_llm("prompt", "gemma3:4b", "sk-ant-test", "claude-sonnet-5", images=[prepared_png]))
 check("anthropic payload uses image blocks", captured["json"]["messages"][0]["content"][0]["type"], "image")
 
-tokens = list(ask_question._stream_llm("prompt", "llama3:8b", None, "llama3:8b", images=[prepared_png]))
+tokens = list(llm._stream_llm("prompt", "llama3:8b", None, "llama3:8b", images=[prepared_png]))
 check("text only model is refused in the stream", any("không đọc được ảnh" in t for t in tokens), True)
 check("text only model does not call ollama with the image", captured.get("json", {}).get("model") != "llama3:8b" or "images" not in (captured.get("json") or {}), True)
 
@@ -301,8 +301,8 @@ def unreachable(*args, **kwargs):
 
 
 ask_question.httpx.stream = unreachable
-ask_question._stream_text_gradually = lambda text, delay=0: iter([ask_question._sse({"type": "token", "token": text})])
-told = "".join(ask_question._stream_llm("prompt", "gemma3:4b", None, "gemma3:4b", lang="en"))
+llm._stream_text_gradually = lambda text, delay=0: iter([llm._sse({"type": "token", "token": text})])
+told = "".join(llm._stream_llm("prompt", "gemma3:4b", None, "gemma3:4b", lang="en"))
 check("an unreachable model is reported in the question's language", "cannot reach the model" in told, True)
 
 document = "Laptop requests are approved by the Finance team within 3 days."

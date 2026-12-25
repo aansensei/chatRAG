@@ -114,8 +114,7 @@ backend/
   workers/
     ocr_worker.py / chunk_worker.py / embedding_worker.py
                                      3-stage pipeline: OCR+extract -> chunk -> embed + write
-  scripts/
-    eval_retrieval.py                golden-set retrieval quality eval, wired into CI
+  eval/                              fictional documents, golden questions and run.py (see README)
   storage/                           uploaded files, SQLite DBs, logs (gitignored)
   app/static/                        production frontend build
 ```

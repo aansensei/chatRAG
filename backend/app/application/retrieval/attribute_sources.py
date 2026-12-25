@@ -49,6 +49,7 @@ _NOT_FOUND_RE = re.compile(
     r"\b(?:documents?|excerpts?|files?|sources?|context)\b"
     r"|(?:tài liệu|dữ liệu|đoạn trích|ngữ cảnh|nguồn)[^.\n]{0,80}?không\s+(?:có(?!\s+quyền)|chứa|nêu|đề cập|cung cấp|nhắc|ghi|liệt kê)"
     r"|không\s+(?:có|tìm thấy|tìm được)\s+(?:thông tin|tài liệu|dữ liệu)"
+    r"|(?:chưa|không)\s+được\s+(?:ghi nhận|đề cập|nêu|cung cấp|công bố)[^.\n]{0,60}?(?:tài liệu|đoạn trích|ngữ cảnh|nguồn)"
     r"|(?:記載|言及)[^。\n]{0,12}(?:ありません|ございません|見つかりません|はない|がない|されていない)"
     r"|(?:文書|資料|抜粋|ファイル)[^。\n]{0,24}(?:情報|記載|言及)[^。\n]{0,12}(?:ありません|ございません|見つかりません|はない|がない)"
     r"|(?:情報|記載)は(?:文書|資料|抜粋|ファイル)に(?:ありません|ない)"
