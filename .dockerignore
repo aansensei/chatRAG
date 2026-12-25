@@ -1,7 +1,7 @@
 # Secrets and local data must never end up in an image.
 **/.env
 **/.env.*
-**/storage
+backend/storage
 **/__pycache__
 **/node_modules
 **/*.db
