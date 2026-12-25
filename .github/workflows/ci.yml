@@ -66,3 +66,24 @@ jobs:
         working-directory: frontend
       - run: pnpm run build
         working-directory: frontend
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Throwaway values: this checks that the image builds and the server answers. The small
+      # embedding model keeps the start short.
+      - run: |
+          cp backend/.env.example backend/.env
+          {
+            echo "JWT_SECRET_KEY=$(openssl rand -hex 32)"
+            echo "SUPABASE_SERVICE_KEY=none"
+            echo "EMBEDDING_MODEL=all-MiniLM-L6-v2"
+          } >> backend/.env
+          docker compose up --build --detach
+          for i in $(seq 1 150); do
+            curl -sf http://localhost:8000/docs -o /dev/null && exit 0
+            sleep 2
+          done
+          docker compose logs app
+          exit 1

@@ -1,0 +1,15 @@
+# Secrets and local data must never end up in an image.
+**/.env
+**/.env.*
+**/storage
+**/__pycache__
+**/node_modules
+**/*.db
+**/*.log
+**/*.docx
+.git
+.claude
+frontend
+docs
+backend/eval
+backend/tests

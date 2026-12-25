@@ -1,0 +1,27 @@
+# docker compose up --build
+# Supabase stays outside: fill backend/.env first (copy backend/.env.example).
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - redis
+    env_file: backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_STORAGE_PATH: /data
+      # A model server running on the host machine.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
+    volumes:
+      - app-data:/data
+
+volumes:
+  app-data:
