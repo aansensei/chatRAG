@@ -4,7 +4,9 @@ Retrieval-Augmented Generation chatbot named **Ciel**, built as an internal AI a
 
 Developed during internship at **SADEC Technology JSC**.
 
-https://github.com/user-attachments/assets/3956bfc7-cbd7-464e-9160-91d544955d0c
+[![Watch the demo video](docs/images/demo-video.jpg)](https://aansensei.dev/projects/chatrag/)
+
+**[Watch the demo video](https://aansensei.dev/projects/chatrag/)** (37 seconds, on the project page)
 
 > **Disclaimer**
 >
@@ -34,6 +36,7 @@ https://github.com/user-attachments/assets/3956bfc7-cbd7-464e-9160-91d544955d0c
 - Model availability detection: UI shows ⚠ "Not installed" badge for Ollama models not yet pulled
 - Refuses jailbreaks, requests for its instructions and sexual content, and removes orders planted inside documents (see [Safety](#safety))
 - Thumbs up and down on answers move the documents behind them up or down in later searches
+- A **JP** tab translates Japanese into Vietnamese. It was a spur of the moment idea, a side tool that does not touch the knowledge base or the answers
 
 ---
 
