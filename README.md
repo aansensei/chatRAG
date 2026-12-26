@@ -4,9 +4,9 @@ Retrieval-Augmented Generation chatbot named **Ciel**, built as an internal AI a
 
 Developed during internship at **SADEC Technology JSC**.
 
-[![Watch the demo video](docs/images/demo-video.jpg)](https://aansensei.dev/projects/chatrag/)
+[![Demo: asking a question, opening the cited excerpt, asking about an image](docs/images/demo.gif)](https://aansensei.dev/projects/chatrag/)
 
-**[Watch the demo video](https://aansensei.dev/projects/chatrag/)** (37 seconds, on the project page)
+[Watch with sound](https://aansensei.dev/projects/chatrag/) (37 seconds, on the project page)
 
 > **Disclaimer**
 >
